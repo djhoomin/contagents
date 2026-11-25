@@ -1,0 +1,136 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { safePath, under, type ServiceRule } from './token.ts';
+
+export type Mode = 'ro' | 'rw';
+export type Package = { manager: 'apt' | 'pip' | 'npm'; spec: string; description: string };
+export type Provider = { api: 'anthropic-messages' | 'openai-completions'; upstream: string; keyEnv?: string };
+export type ModelRef = { provider: string; model: string };
+export type Service = {
+  description: string; baseUrl: string; headers?: Record<string, string>;
+  auth?: { header: string; prefix?: string; secretEnv: string };
+};
+export type Grants = {
+  tools: string[]; packages: string[]; folders: Record<string, Mode>; services: Record<string, ServiceRule[]>;
+};
+export type Plan = Grants;
+export type Config = {
+  instance: string; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number;
+  models: { planner: ModelRef; agent: ModelRef };
+  providers: Record<string, Provider>;
+  packages: Record<string, Package>;
+  folders: Record<string, { path: string; description: string }>;
+  services: Record<string, Service>;
+  roles: Record<string, Partial<Grants>>;
+  principals: Record<string, { tokenSha256: string; roles: string[] }>;
+};
+
+export class Denied extends Error {}
+export const TOOLS = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'];
+const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
+// Every name is also an object key, so lookups must ignore inherited properties.
+const has = (o: object, k: string) => Object.hasOwn(o, k);
+
+function must(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(`config: ${message}`);
+}
+
+export function validRule(r: any): r is ServiceRule {
+  return isObject(r) && keysAre(r, ['methods', 'pathPrefix']) && strings(r.methods) && r.methods.length > 0
+    && r.methods.every((m: string) => METHODS.includes(m))
+    && typeof r.pathPrefix === 'string' && !r.pathPrefix.includes('?') && safePath(r.pathPrefix);
+}
+const isObject = (v: any): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const strings = (v: any): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const keysAre = (o: object, allowed: string[]) => Object.keys(o).every((k) => allowed.includes(k));
+
+export function loadConfig(file: string): Config {
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  const c: Config = {
+    instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000,
+    packages: {}, folders: {}, services: {}, ...raw,
+  };
+  for (const key of ['providers', 'packages', 'folders', 'services', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
+  must(NAME.test(c.instance), 'instance name is invalid');
+  for (const key of ['port', 'registryPort', 'maxRuns', 'hotImages', 'runTimeoutMs'] as const) must(Number.isInteger(c[key]) && c[key] > 0, `${key} must be a positive integer`);
+  for (const key of ['providers', 'packages', 'folders', 'services', 'principals', 'roles'] as const)
+    for (const n of Object.keys(c[key])) must(NAME.test(n), `${key} name "${n}" is invalid`);
+  for (const [n, p] of Object.entries(c.providers)) {
+    must(['anthropic-messages', 'openai-completions'].includes(p.api), `provider ${n} has an unknown api`);
+    must(URL.canParse(p.upstream), `provider ${n} has an invalid upstream`);
+  }
+  for (const which of ['planner', 'agent'] as const) {
+    const m = c.models[which];
+    must(isObject(m) && has(c.providers, m.provider) && typeof m.model === 'string' && !!m.model, `models.${which} is invalid`);
+  }
+  for (const [n, p] of Object.entries(c.packages)) {
+    must(['apt', 'pip', 'npm'].includes(p.manager), `package ${n} has an unknown manager`);
+    must(typeof p.spec === 'string' && /^[A-Za-z0-9@][A-Za-z0-9._@/+=:~-]*$/.test(p.spec), `package ${n} has an invalid spec`);
+  }
+  for (const [n, s] of Object.entries(c.services)) must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
+
+  // A symlink or a writable parent could redirect a mount, so both are refused.
+  const seen: [string, string][] = [['the config folder', realpathSync(dirname(resolve(file)))]];
+  for (const [n, f] of Object.entries(c.folders)) {
+    must(typeof f.path === 'string' && isAbsolute(f.path) && !/[,"\n]/.test(f.path), `folder ${n} needs an absolute path with no comma or quote`);
+    must(realpathSync(f.path) === f.path && statSync(f.path).isDirectory(), `folder ${n} must be a real directory with no symlinks in its path`);
+    for (const [other, p] of seen) must(!under(f.path, p) && !under(p, f.path), `folder ${n} overlaps ${other}`);
+    seen.push([n, f.path]);
+  }
+  for (const [n, r] of Object.entries(c.roles)) {
+    must(isObject(r) && keysAre(r, ['tools', 'packages', 'folders', 'services']), `role ${n} has an unknown field`);
+    const g = normalise(r);
+    must(g, `role ${n} is malformed`);
+    for (const t of g.tools) must(TOOLS.includes(t), `role ${n} names unknown tool ${t}`);
+    for (const p of g.packages) must(has(c.packages, p), `role ${n} names unknown package ${p}`);
+    for (const f of Object.keys(g.folders)) must(has(c.folders, f), `role ${n} names unknown folder ${f}`);
+    for (const s of Object.keys(g.services)) must(has(c.services, s), `role ${n} names unknown service ${s}`);
+  }
+  for (const [n, p] of Object.entries(c.principals)) {
+    must(/^[0-9a-f]{64}$/.test(p.tokenSha256), `principal ${n} needs a SHA-256 hex token hash`);
+    must(strings(p.roles) && p.roles.every((r) => has(c.roles, r)), `principal ${n} names an unknown role`);
+  }
+  return c;
+}
+
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export function authenticate(c: Config, token: string): string | null {
+  const hash = hashToken(token);
+  return Object.entries(c.principals).find(([, p]) => p.tokenSha256 === hash)?.[0] ?? null;
+}
+
+export function grantsFor(c: Config, principal: string): Grants {
+  const out: Grants = { tools: [], packages: [], folders: {}, services: {} };
+  for (const name of c.principals[principal].roles) {
+    const r = normalise(c.roles[name])!;
+    out.tools = [...new Set([...out.tools, ...r.tools])];
+    out.packages = [...new Set([...out.packages, ...r.packages])];
+    for (const [f, m] of Object.entries(r.folders)) if (out.folders[f] !== 'rw') out.folders[f] = m;
+    for (const [s, rules] of Object.entries(r.services)) out.services[s] = [...(has(out.services, s) ? out.services[s] : []), ...rules];
+  }
+  return out;
+}
+
+// Returns null when the shape is wrong. Names are checked by the caller.
+export function normalise(v: any): Grants | null {
+  if (!isObject(v) || !keysAre(v, ['tools', 'packages', 'folders', 'services'])) return null;
+  const { tools = [], packages = [], folders = {}, services = {} } = v;
+  if (!strings(tools) || !strings(packages) || !isObject(folders) || !isObject(services)) return null;
+  if (!Object.values(folders).every((m) => m === 'ro' || m === 'rw')) return null;
+  if (!Object.values(services).every((rs) => Array.isArray(rs) && rs.length > 0 && rs.every(validRule))) return null;
+  return { tools: [...new Set(tools)], packages: [...new Set(packages)].sort(), folders, services };
+}
+
+// The only gate between a model's proposal and a container.
+export function authorize(plan: Plan, g: Grants): void {
+  for (const t of plan.tools) if (!g.tools.includes(t)) throw new Denied(`tool "${t}" is not granted`);
+  for (const p of plan.packages) if (!g.packages.includes(p)) throw new Denied(`package "${p}" is not granted`);
+  for (const [f, mode] of Object.entries(plan.folders))
+    if (!has(g.folders, f) || (mode === 'rw' && g.folders[f] !== 'rw')) throw new Denied(`folder "${f}" is not granted as ${mode}`);
+  for (const [s, rules] of Object.entries(plan.services)) for (const r of rules) for (const m of r.methods)
+    if (!has(g.services, s) || !g.services[s].some((x) => x.methods.includes(m) && under(r.pathPrefix, x.pathPrefix)))
+      throw new Denied(`service "${s}" ${m} ${r.pathPrefix} is not granted`);
+}

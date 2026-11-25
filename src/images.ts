@@ -1,0 +1,105 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Db, ImageRow } from './db.ts';
+import { docker, quiet } from './docker.ts';
+import type { Config, Package } from './policy.ts';
+
+export const ROOT = join(import.meta.dirname, '..');
+const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'service.ts'];
+const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
+
+export const baseFingerprint = () => sha(IMAGE_FILES.map((f) => readFileSync(join(ROOT, 'image', f), 'utf8')).join('\0'));
+
+export function fingerprint(base: string, packages: string[], catalogue: Record<string, Package>): string {
+  const specs = packages.map((p) => `${catalogue[p].manager}:${catalogue[p].spec}`).sort();
+  return sha(JSON.stringify([base, process.arch, specs]));
+}
+
+// Only validated catalogue specs reach this text.
+export function dockerfile(baseTag: string, packages: string[], catalogue: Record<string, Package>): string {
+  const of = (m: string) => packages.filter((p) => catalogue[p].manager === m).map((p) => catalogue[p].spec).sort();
+  const pip = of('pip'), npm = of('npm');
+  const apt = [...of('apt'), ...(pip.length ? ['python3', 'python3-pip'] : [])];
+  const out = [`FROM ${baseTag}`];
+  if (apt.length) out.push(`RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(' ')} && rm -rf /var/lib/apt/lists/*`);
+  if (pip.length) out.push(`RUN pip install --no-cache-dir --break-system-packages --only-binary :all: ${pip.join(' ')}`);
+  if (npm.length) out.push(`RUN npm install -g --ignore-scripts ${npm.join(' ')}`);
+  return out.join('\n') + '\n';
+}
+
+export type Cache = 'base' | 'hot' | 'cold' | 'built';
+
+export class Images {
+  config: Config; db: Db; base = baseFingerprint();
+  pending = new Map<string, Promise<{ ref: string; cache: Cache }>>();
+  inUse = new Map<string, number>();
+  constructor(config: Config, db: Db) { this.config = config; this.db = db; }
+
+  get baseTag() { return `contagents-base:${this.base}`; }
+  get repo() { return `127.0.0.1:${this.config.registryPort}/contagents`; }
+
+  async ensureBase() {
+    await docker(['build', '-q', '-t', this.baseTag, join(ROOT, 'image')], { timeout: 900_000 });
+  }
+
+  // Package sets the planner may reuse, limited to what the caller holds.
+  known(granted: string[]): string[][] {
+    const rows = this.db.prepare('SELECT packages FROM images ORDER BY last_used DESC LIMIT 50').all() as { packages: string }[];
+    return rows.map((r) => JSON.parse(r.packages) as string[]).filter((set) => set.every((p) => granted.includes(p)));
+  }
+
+  // Holds the image against eviction until release() is called.
+  async acquire(packages: string[], catalogue: Record<string, Package>): Promise<{ ref: string; cache: Cache; release: () => void }> {
+    if (!packages.length) return { ref: this.baseTag, cache: 'base', release: () => {} };
+    const fp = fingerprint(this.base, packages, catalogue);
+    this.inUse.set(fp, (this.inUse.get(fp) ?? 0) + 1);
+    const release = () => {
+      const n = this.inUse.get(fp)! - 1;
+      if (n) this.inUse.set(fp, n); else this.inUse.delete(fp);
+    };
+    try {
+      let job = this.pending.get(fp);
+      if (!job) {
+        job = this.resolve(fp, packages, catalogue).finally(() => this.pending.delete(fp));
+        this.pending.set(fp, job);
+      }
+      const got = await job;
+      this.db.prepare('UPDATE images SET uses = uses + 1, last_used = ? WHERE fingerprint = ?').run(Date.now(), fp);
+      await this.evict();
+      return { ...got, release };
+    } catch (e) { release(); throw e; }
+  }
+
+  private async resolve(fp: string, packages: string[], catalogue: Record<string, Package>): Promise<{ ref: string; cache: Cache }> {
+    const row = this.db.prepare('SELECT * FROM images WHERE fingerprint = ?').get(fp) as ImageRow | undefined;
+    if (row) {
+      if (await quiet(['image', 'inspect', '-f', 'ok', row.ref])) return { ref: row.ref, cache: 'hot' };
+      try {
+        await docker(['pull', '-q', row.ref], { timeout: 600_000 }); // the digest in ref is verified by Docker
+        this.db.prepare('UPDATE images SET hot = 1 WHERE fingerprint = ?').run(fp);
+        return { ref: row.ref, cache: 'cold' };
+      } catch (e) { console.error(`cold copy of ${fp} is unavailable, rebuilding: ${(e as Error).message}`); }
+    }
+    const tag = `${this.repo}:${fp}`;
+    await docker(['build', '-q', '--provenance=false', '-t', tag, '-'], { timeout: 900_000, input: dockerfile(this.baseTag, packages, catalogue) });
+    await docker(['push', '-q', tag], { timeout: 600_000 });
+    const digests = JSON.parse(await docker(['image', 'inspect', '-f', '{{json .RepoDigests}}', tag])) as string[];
+    const ref = digests.find((d) => d.startsWith(`${this.repo}@`));
+    if (!ref) throw new Error('the pushed image has no digest');
+    this.db.prepare(`INSERT INTO images VALUES (?, ?, ?, 1, 0, ?)
+      ON CONFLICT (fingerprint) DO UPDATE SET ref = excluded.ref, hot = 1, last_used = excluded.last_used`).run(fp, JSON.stringify(packages), ref, Date.now());
+    return { ref, cache: 'built' };
+  }
+
+  // Every image is already in the cold store, so eviction only drops the local copy.
+  async evict() {
+    const rows = this.db.prepare('SELECT * FROM images WHERE hot = 1 ORDER BY last_used DESC').all() as ImageRow[];
+    for (const row of rows.slice(this.config.hotImages)) {
+      if (this.inUse.has(row.fingerprint)) continue;
+      this.db.prepare('UPDATE images SET hot = 0 WHERE fingerprint = ?').run(row.fingerprint);
+      await quiet(['rmi', `${this.repo}:${row.fingerprint}`]);
+      await quiet(['rmi', row.ref]);
+    }
+  }
+}

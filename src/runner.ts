@@ -1,0 +1,129 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { docker, quiet } from './docker.ts';
+import { ROOT } from './images.ts';
+import type { Config, ModelRef, Plan } from './policy.ts';
+import { sign } from './token.ts';
+
+const REGISTRY = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
+const HARDEN = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--init'];
+
+export class Runner {
+  config: Config; secret = randomBytes(32).toString('hex');
+  constructor(config: Config) { this.config = config; }
+
+  get prefix() { return `contagents-${this.config.instance}`; }
+  get broker() { return `${this.prefix}-broker`; }
+  get registry() { return `${this.prefix}-registry`; }
+  get label() { return `contagents.run=${this.config.instance}`; }
+
+  async start(stateDir: string, secretsFile: string | null) {
+    if (process.getuid?.() === 0) throw new Error('refusing to run as root, because agents run with this user ID');
+    await this.sweep();
+    const c = this.config;
+    if (!(await quiet(['start', this.registry])))
+      await docker(['run', '-d', '--name', this.registry, '--restart', 'unless-stopped', '-p', `127.0.0.1:${c.registryPort}:5000`, '-v', `${this.registry}:/var/lib/registry`, REGISTRY], { timeout: 300_000 });
+    // Docker's published port answers before the registry does, so wait for the API.
+    for (let i = 0; ; i++) {
+      try { if ((await fetch(`http://127.0.0.1:${c.registryPort}/v2/`)).ok) break; } catch { /* not up yet */ }
+      if (i > 60) throw new Error('the cold store registry did not start');
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    // The broker gets only what it needs. Principals and token hashes stay on the host.
+    mkdirSync(stateDir, { recursive: true });
+    const brokerDir = join(stateDir, 'broker');
+    mkdirSync(brokerDir, { recursive: true });
+    writeFileSync(join(brokerDir, 'broker.json'), JSON.stringify({ providers: c.providers, services: c.services }));
+    await docker(['build', '-q', '-t', 'contagents-broker', '-f', join(ROOT, 'broker/Dockerfile'), ROOT], { timeout: 600_000 });
+    if (!(await quiet(['network', 'inspect', `${this.prefix}-egress`]))) await docker(['network', 'create', `${this.prefix}-egress`]);
+    await docker(['run', '-d', '--name', this.broker, '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
+      '--user', '10001:10001', '--memory', '512m', '--pids-limit', '128', '--mount', `type=bind,src=${brokerDir},dst=/config,readonly`,
+      ...(secretsFile ? ['--env-file', secretsFile] : []), '-e', 'CTA_HMAC', 'contagents-broker'], { env: { CTA_HMAC: this.secret } });
+    for (let i = 0; !(await quiet(['logs', this.broker])).includes('broker ready'); i++) {
+      if (i > 40) throw new Error(`the broker did not start: ${await docker(['logs', this.broker]).catch(String)}`);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  // Removes everything an earlier process left behind. The registry is kept.
+  async sweep() {
+    const ids = (await quiet(['ps', '-aq', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
+    if (ids.length) await quiet(['rm', '-f', ...ids]);
+    await quiet(['rm', '-f', this.broker]);
+    const nets = (await quiet(['network', 'ls', '-q', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
+    for (const n of nets) await quiet(['network', 'rm', n]);
+  }
+
+  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal }): Promise<string> {
+    const name = `${this.prefix}-${o.id}`;
+    const provider = this.config.providers[o.model.provider];
+    // Reusing pi's built-in provider name keeps its model metadata for Claude.
+    const piProvider = provider.api === 'anthropic-messages' ? 'anthropic' : o.model.provider;
+    const models = { providers: { [piProvider]: {
+      baseUrl: `http://broker:8080/model/${o.model.provider}`, apiKey: '$CTA_TOKEN',
+      ...(provider.api === 'openai-completions' ? { api: provider.api, models: [{ id: o.model.model }] } : {}),
+    } } };
+    const token = sign(this.secret, { run: o.id, ...o.model, services: o.plan.services, exp: Date.now() + o.timeoutMs + 30_000 });
+    const hasServices = Object.keys(o.plan.services).length > 0;
+    const tools = [...o.plan.tools, ...(hasServices ? ['service_request'] : [])];
+    const uid = process.getuid!(), gid = process.getgid!();
+    const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
+    try {
+      await docker(['network', 'create', '--internal', '-o', 'com.docker.network.bridge.gateway_mode_ipv4=isolated', '--label', this.label, name]);
+      await docker(['network', 'connect', '--alias', 'broker', name, this.broker]);
+      await docker(['create', '-i', '--pull', 'never', '--name', name, '--label', this.label, '--network', name, ...HARDEN,
+        '--user', `${uid}:${gid}`, '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--pids-limit', '256', '--log-driver', 'none',
+        '--tmpfs', '/tmp:size=512m,mode=1777', '--tmpfs', `/home/agent:size=128m,uid=${uid},gid=${gid},mode=700`,
+        ...Object.entries(o.plan.folders).flatMap(([f, mode]) => ['--mount', `type=bind,src=${o.folders[f].path},dst=/work/${f}${mode === 'ro' ? ',readonly' : ''}`]),
+        '-e', 'CTA_TOKEN', '-e', 'CTA_MODELS_JSON', o.image,
+        '--mode', 'rpc', '--no-session', '-ne', '-ns', '-np', '-nc', '-na', '--no-mcp', '--offline',
+        '--model', `${piProvider}/${o.model.model}`, ...(tools.length ? ['--tools', tools.join(',')] : ['--no-tools']),
+        ...(hasServices ? ['-e', '/opt/contagents/service.ts'] : []),
+      ], { env: { CTA_TOKEN: token, CTA_MODELS_JSON: JSON.stringify(models) } });
+      signal.throwIfAborted();
+      return await converse(name, o.prompt, signal);
+    } catch (e) {
+      if (signal.aborted) throw new Error(o.signal.aborted ? 'the caller disconnected' : 'the run timed out');
+      throw e;
+    } finally {
+      await quiet(['rm', '-f', name]);
+      await quiet(['network', 'disconnect', '-f', name, this.broker]);
+      await quiet(['network', 'rm', name]);
+    }
+  }
+}
+
+function converse(container: string, prompt: string, signal: AbortSignal): Promise<string> {
+  return new Promise((ok, fail) => {
+    const p = spawn('docker', ['start', '-ai', container], { signal, stdio: 'pipe' });
+    const decoder = new StringDecoder('utf8');
+    let buffer = '', stderr = '', last: any = null;
+    const done = (err: Error | null, text = '') => { p.kill(); err ? fail(err) : ok(text); };
+    p.on('error', fail);
+    p.stdin.on('error', () => {});
+    p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    p.stdout.on('data', (d) => {
+      buffer += decoder.write(d);
+      if (buffer.length > 32 << 20) return done(new Error('pi wrote an oversized record'));
+      let i: number;
+      while ((i = buffer.indexOf('\n')) >= 0) { // LF only, as the pi RPC framing requires
+        const line = buffer.slice(0, i);
+        buffer = buffer.slice(i + 1);
+        let e: any;
+        try { e = JSON.parse(line); } catch { continue; }
+        if (e.type === 'response' && e.success === false) return done(new Error(`pi rejected the prompt: ${e.error}`));
+        if (e.type === 'response' && e.data?.disposition === 'handled') return done(new Error('pi treated the prompt as a command'));
+        if (e.type === 'message_end' && e.message?.role === 'assistant') last = e.message;
+        if (e.type === 'agent_settled') {
+          if (!last || e.aborted || last.stopReason !== 'stop') return done(new Error(`the agent stopped early: ${last?.errorMessage ?? last?.stopReason ?? 'no answer'}`));
+          return done(null, last.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join(''));
+        }
+      }
+    });
+    p.on('close', (code) => fail(new Error(`pi exited with code ${code}: ${stderr}`)));
+    p.stdin.write(JSON.stringify({ id: '1', type: 'prompt', message: prompt }) + '\n');
+  });
+}

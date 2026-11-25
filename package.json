@@ -1,0 +1,12 @@
+{
+  "name": "contagents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "bin": { "contagents": "src/cli.ts" },
+  "scripts": {
+    "test": "node --test test/unit.test.ts test/docker.test.ts",
+    "test:unit": "node --test test/unit.test.ts"
+  }
+}

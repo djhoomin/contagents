@@ -1,0 +1,43 @@
+{
+  "port": 8787,
+  "registryPort": 5055,
+  "maxRuns": 4,
+  "hotImages": 5,
+  "runTimeoutMs": 600000,
+  "models": {
+    "planner": { "provider": "claude", "model": "claude-haiku-5-5" },
+    "agent": { "provider": "claude", "model": "claude-sonnet-5-5" }
+  },
+  "providers": {
+    "claude": { "api": "anthropic-messages", "upstream": "https://api.anthropic.com", "keyEnv": "ANTHROPIC_API_KEY" },
+    "local": { "api": "openai-completions", "upstream": "http://host.docker.internal:8000/v1" }
+  },
+  "packages": {
+    "pandas": { "manager": "pip", "spec": "pandas==2.3.3", "description": "Python data analysis" },
+    "jq": { "manager": "apt", "spec": "jq", "description": "Command line JSON processor" }
+  },
+  "folders": {
+    "reports": { "path": "/Users/you/contagents-data/reports", "description": "Monthly CSV reports" }
+  },
+  "services": {
+    "github": {
+      "description": "GitHub REST API",
+      "baseUrl": "https://api.github.com",
+      "headers": { "user-agent": "contagents", "accept": "application/vnd.github+json" },
+      "auth": { "header": "authorization", "prefix": "Bearer ", "secretEnv": "GITHUB_TOKEN" }
+    }
+  },
+  "roles": {
+    "analyst": {
+      "tools": ["read", "grep", "find", "ls", "bash"],
+      "packages": ["pandas", "jq"],
+      "folders": { "reports": "ro" }
+    },
+    "triager": {
+      "services": { "github": [{ "methods": ["GET", "POST"], "pathPrefix": "/repos/your-org/your-repo/issues" }] }
+    }
+  },
+  "principals": {
+    "dj": { "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000", "roles": ["analyst", "triager"] }
+  }
+}

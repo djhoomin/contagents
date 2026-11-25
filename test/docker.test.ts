@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { hashToken } from '../src/policy.ts';
+import { startServer } from '../src/server.ts';
+
+// Colima shares only the home folder, so the test files live in the project.
+const root = join(realpathSync(join(import.meta.dirname, '..')), '.test');
+const PREFIX = 'contagents-test';
+const dk = (...a: string[]) => execFileSync('docker', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const tryDk = (...a: string[]) => { try { return dk(...a); } catch { return ''; } };
+
+// The fake model returns this plan to the planner, and runs these tool calls as the agent.
+let plan: any, calls: { name: string; args: object }[] = [], hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
+const fake = createServer(async (req, res) => {
+  let b = '';
+  for await (const c of req) b += c;
+  if (req.url!.startsWith('/svc')) {
+    serviceAuth.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    if (req.url === '/svc/ok/redirect') { res.writeHead(302, { location: '/svc/leaked' }); return res.end(); }
+    return res.end('service says hi');
+  }
+  seenAuth.push(req.headers.authorization ?? '');
+  const j = JSON.parse(b);
+  const text = JSON.stringify(j.messages);
+  const planner = text.includes('You choose the minimum access');
+  if (!planner && hang) return; // never answers
+  const results = j.messages.filter((m: any) => m.role === 'tool');
+  const send = (delta: object, finish: string | null) => res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', model: j.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const call = planner ? undefined : calls[results.length];
+  if (call) {
+    send({ role: 'assistant', tool_calls: [{ index: 0, id: `c${results.length}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
+    send({}, 'tool_calls');
+  } else {
+    const content = planner ? (typeof plan === 'string' ? plan : JSON.stringify(plan)) : results.map((m: any) => typeof m.content === 'string' ? m.content : m.content.map((c: any) => c.text).join('')).join('\n') || 'done';
+    send({ role: 'assistant', content }, null);
+    send({}, 'stop');
+  }
+  res.end('data: [DONE]\n\n');
+});
+
+let app: Awaited<ReturnType<typeof startServer>>, config: any;
+const file = join(root, 'conf/config.json');
+const save = () => writeFileSync(file, JSON.stringify(config));
+async function run(query = 'go', token = 'tok', signal?: AbortSignal) {
+  const r = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ query }), signal });
+  return { code: r.status, ...(await r.json() as any) };
+}
+const bash = (command: string) => ({ name: 'bash', args: { command } });
+const P = (o: object = {}) => ({ tools: ['bash'], packages: [], folders: {}, services: {}, ...o });
+const leftovers = () => tryDk('ps', '-aq', '--filter', 'label=contagents.run=test') + tryDk('network', 'ls', '-q', '--filter', 'label=contagents.run=test');
+async function eventually(f: () => boolean, message: string) {
+  for (let i = 0; i < 60; i++) { if (f()) return; await new Promise((r) => setTimeout(r, 500)); }
+  assert.fail(message);
+}
+const wipe = () => {
+  tryDk('rm', '-f', `${PREFIX}-registry`, `${PREFIX}-broker`);
+  tryDk('volume', 'rm', `${PREFIX}-registry`);
+  for (const i of tryDk('images', '-q', '127.0.0.1:15055/contagents').split('\n').filter(Boolean)) tryDk('rmi', '-f', i);
+  tryDk('network', 'rm', `${PREFIX}-egress`);
+  rmSync(root, { recursive: true, force: true });
+};
+
+before(async () => {
+  wipe();
+  for (const d of ['conf', 'ro', 'rw', 'hidden']) mkdirSync(join(root, d), { recursive: true });
+  writeFileSync(join(root, 'ro/a.txt'), 'readable');
+  writeFileSync(join(root, 'conf/secrets.env'), 'MODEL_KEY=real-model-key\nSVC_KEY=real-service-key\n');
+  await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
+  const host = `http://host.docker.internal:${(fake.address() as AddressInfo).port}`;
+  config = {
+    instance: 'test', port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
+    models: { planner: { provider: 'fake', model: 'small' }, agent: { provider: 'fake', model: 'big' } },
+    providers: { fake: { api: 'openai-completions', upstream: `${host}/v1`, keyEnv: 'MODEL_KEY' } },
+    packages: { jq: { manager: 'apt', spec: 'jq', description: 'JSON' }, tree: { manager: 'apt', spec: 'tree', description: 'tree' } },
+    folders: Object.fromEntries(['ro', 'rw', 'hidden'].map((n) => [n, { path: join(root, n), description: n }])),
+    services: { svc: { description: 's', baseUrl: `${host}/svc`, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } } },
+    roles: { r: { tools: ['read', 'bash'], packages: ['jq', 'tree'], folders: { ro: 'ro', rw: 'rw' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } } },
+    principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] } },
+  };
+  save();
+  app = await startServer(file);
+}, { timeout: 600_000 });
+after(async () => { await app?.stop(); fake.closeAllConnections(); fake.close(); wipe(); });
+
+test('bad credentials and bodies are refused', async () => {
+  assert.equal((await run('x', 'wrong')).code, 401);
+  assert.equal((await run('  ')).code, 400);
+  assert.equal((await run('x'.repeat(70_000))).code, 413);
+});
+
+test('files follow their granted mode and ungranted files are absent', async () => {
+  plan = P({ folders: { ro: 'ro', rw: 'rw' } });
+  calls = [bash('cat ro/a.txt; echo x > ro/b.txt; echo made > rw/new.txt; ls /work; echo y > /usr/x; id -u; grep CapEff /proc/self/status')];
+  const r = await run();
+  assert.equal(r.code, 200, JSON.stringify(r));
+  assert.match(r.answer, /readable/);
+  assert.match(r.answer, /b\.txt: Read-only file system/);
+  assert.match(r.answer, /\/usr\/x: Read-only file system/);
+  assert.match(r.answer, /CapEff:\s+0000000000000000/);
+  assert.ok(!r.answer.includes('hidden'));
+  assert.equal(readFileSync(join(root, 'rw/new.txt'), 'utf8'), 'made\n');
+  assert.ok(!existsSync(join(root, 'ro/b.txt')));
+});
+
+test('a container has no route out and no real secret', async () => {
+  plan = P();
+  const probe = `const net=require('net'),dns=require('dns').promises,os=require('os');(async()=>{const me=Object.values(os.networkInterfaces()).flat().find(i=>!i.internal&&i.family==='IPv4').address;const gw=me.replace(/\\d+$/,'1');
+    for(const [h,p] of [['1.1.1.1',443],['192.168.5.2',22],['172.17.0.1',15055],[gw,15055],[gw,22],['${PREFIX}-registry',5000],['broker',8080]])await new Promise(r=>{const s=net.connect({host:h,port:p,timeout:2000});const d=x=>{console.log(h+':'+p+'='+x);s.destroy();r()};s.on('connect',()=>d('CONNECTED')).on('error',e=>d('no')).on('timeout',()=>d('no'))});
+    await dns.resolve('example.com').then(()=>console.log('DNS=yes'),()=>console.log('DNS=no'))})()`;
+  calls = [bash(`node -e "$(echo ${Buffer.from(probe).toString('base64')} | base64 -d)"`), bash('env; cat /home/agent/.pi/*')];
+  seenAuth = [];
+  const r = await run();
+  assert.equal(r.code, 200, JSON.stringify(r));
+  assert.equal(r.answer.match(/=(no|CONNECTED)/g)?.length, 8, r.answer); // seven sockets and one DNS lookup
+  assert.deepEqual(r.answer.match(/\S+=CONNECTED/g), ['broker:8080=CONNECTED']);
+  assert.match(r.answer, /DNS=no/);
+  assert.match(r.answer, /CTA_TOKEN=/);
+  assert.ok(!r.answer.includes('real-'));
+  assert.ok(seenAuth.length && seenAuth.every((a) => a === 'Bearer real-model-key'));
+});
+
+test('concurrent runs cannot reach each other', async () => {
+  plan = P();
+  calls = [bash('node -e "require(\'net\').createServer().listen(9999)" & sleep 1; hostname -i; sleep 8')];
+  const first = run();
+  let ip = '';
+  await eventually(() => {
+    const id = tryDk('ps', '-q', '--filter', 'label=contagents.run=test').split('\n')[0];
+    ip = id ? tryDk('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', id) : '';
+    return !!ip && /sleep 8/.test(tryDk('top', id));
+  }, 'the first run did not start');
+  calls = [bash(`node -e "const s=require('net').connect({host:'${ip}',port:9999,timeout:3000});s.on('connect',()=>{console.log('REACHED');process.exit()}).on('error',e=>console.log(e.code)).on('timeout',()=>{console.log('timeout');process.exit()})"`)];
+  const second = await run();
+  assert.equal(second.code, 200, JSON.stringify(second));
+  assert.match(second.answer, /ENETUNREACH|EHOSTUNREACH|timeout/);
+  await first;
+});
+
+test('services are limited to the plan and the secret stays in the broker', async () => {
+  plan = P({ tools: [], services: { svc: [{ methods: ['GET'], pathPrefix: '/ok/sub' }] } });
+  const req = (method: string, path: string) => ({ name: 'service_request', args: { service: 'svc', method, path } });
+  calls = [req('GET', '/ok/sub/x?y=1'), req('GET', '/ok'), req('POST', '/ok/sub'), req('GET', '/ok/sub/%2e%2e/%2e%2e/leaked')];
+  serviceAuth = [];
+  const r = await run();
+  assert.equal(r.code, 200, JSON.stringify(r));
+  assert.match(r.answer, /HTTP 200\nservice says hi/);
+  assert.equal(r.answer.match(/HTTP 403/g)?.length, 3, r.answer);
+  assert.deepEqual(serviceAuth, ['GET /svc/ok/sub/x?y=1 Bearer real-service-key']);
+  plan = P({ tools: [], services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } });
+  calls = [req('GET', '/ok/redirect')];
+  serviceAuth = [];
+  assert.match((await run()).answer, /HTTP 302/);
+  assert.equal(serviceAuth.length, 1);
+});
+
+test('an escalating, insufficient or malformed plan never starts an agent', async () => {
+  calls = [];
+  plan = P({ folders: { hidden: 'ro' } });
+  assert.deepEqual([(await run()).status], ['denied']);
+  plan = P({ folders: { ro: 'rw' } });
+  assert.equal((await run()).code, 403);
+  plan = { insufficient: 'needs email' };
+  assert.equal((await run()).status, 'insufficient_access');
+  plan = 'not json';
+  assert.equal((await run()).code, 502);
+  const rows = app.db.prepare("SELECT status FROM runs ORDER BY at DESC LIMIT 4").all().map((r: any) => r.status);
+  assert.deepEqual(rows.sort(), ['denied', 'denied', 'insufficient_access', 'planner_failed']);
+});
+
+test('images move between built, hot, cold and rebuilt', { timeout: 600_000 }, async () => {
+  const jq = P({ packages: ['jq'] }), tree = P({ packages: ['tree'] });
+  calls = [bash('jq --version')];
+  plan = jq;
+  let builds = 0;
+  const resolve = (app.images as any).resolve;
+  (app.images as any).resolve = function (...args: any[]) { builds++; return resolve.apply(this, args); };
+  const [a, b] = await Promise.all([run('one'), run('two')]);
+  assert.equal(a.code, 200, JSON.stringify(a));
+  assert.match(a.answer, /jq-/);
+  assert.equal(b.code, 200, JSON.stringify(b));
+  (app.images as any).resolve = resolve;
+  assert.equal(builds, 1);
+  assert.deepEqual([a.cache, b.cache], ['built', 'built']);
+  assert.equal((await run('three')).cache, 'hot');
+  calls = [bash('tree --version')];
+  plan = tree;
+  assert.equal((await run()).cache, 'built'); // hotImages is 1, so jq is evicted
+  const ref = (app.db.prepare(`SELECT ref FROM images WHERE packages = '["jq"]'`).get() as any).ref;
+  assert.equal(tryDk('image', 'inspect', '-f', 'ok', ref), '');
+  calls = [bash('jq --version')];
+  plan = jq;
+  assert.equal((await run()).cache, 'cold');
+  calls = [];
+  plan = tree;
+  assert.equal((await run()).cache, 'cold');
+  dk('exec', `${PREFIX}-registry`, 'rm', '-rf', '/var/lib/registry/docker');
+  dk('restart', `${PREFIX}-registry`);
+  await eventually(() => { try { execFileSync('curl', ['-sf', 'http://127.0.0.1:15055/v2/']); return true; } catch { return false; } }, 'registry');
+  plan = jq;
+  assert.equal((await run()).cache, 'built');
+});
+
+test('revoking a grant denies the next run even with a cached image', async () => {
+  plan = P({ packages: ['jq'] });
+  calls = [];
+  assert.equal((await run()).code, 200);
+  config.roles.r.packages = ['tree'];
+  save();
+  assert.equal((await run()).code, 403);
+  config.roles.r.packages = ['jq', 'tree'];
+  save();
+});
+
+test('the concurrency cap and a disconnect are handled cleanly', async () => {
+  plan = P();
+  hang = true;
+  const gone = new AbortController();
+  const runs = [run('1', 'tok', gone.signal), run('2', 'tok', gone.signal)].map((p) => p.catch(() => 'aborted'));
+  await eventually(() => dk('ps', '-q', '--filter', 'label=contagents.run=test').split('\n').filter(Boolean).length === 2, 'runs did not start');
+  assert.equal((await run('3')).code, 429);
+  gone.abort();
+  assert.deepEqual(await Promise.all(runs), ['aborted', 'aborted']);
+  await eventually(() => leftovers() === '', 'containers or networks were left behind');
+  hang = false;
+});
+
+test('a timeout removes everything', { timeout: 120_000 }, async () => {
+  hang = true;
+  app.runner.config.runTimeoutMs = 8_000;
+  const r = await run();
+  hang = false;
+  app.runner.config.runTimeoutMs = 60_000;
+  assert.equal(r.code, 500);
+  assert.match(r.error, /timed out/);
+  assert.equal(leftovers(), '');
+});
+
+test('a restart removes what a crash left behind', async () => {
+  dk('network', 'create', '--internal', '--label', 'contagents.run=test', `${PREFIX}-stale`);
+  dk('run', '-d', '--label', 'contagents.run=test', '--network', `${PREFIX}-stale`, '--entrypoint', 'sleep', app.images.baseTag, '60');
+  await app.stop();
+  app = await startServer(file);
+  assert.equal(leftovers(), '');
+  plan = P();
+  calls = [bash('echo alive')];
+  assert.match((await run()).answer, /alive/);
+});
