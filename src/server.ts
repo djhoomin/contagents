@@ -171,6 +171,10 @@ export async function startServer(configFile: string, log: (line: string) => voi
     log('Starting the broker and the image store.');
     const secrets = join(dir, 'secrets.env');
     await runner.start(join(dir, 'state'), existsSync(secrets) ? secrets : null);
+    try {
+      const removed = await images.cleanup(() => runner.collectGarbage());
+      if (removed) log(`Removed ${removed} unused ${removed === 1 ? 'image' : 'images'} from the cold store.`);
+    } catch (e) { console.error('image cleanup failed:', (e as Error).message); }
     ready = true;
     cleanup();
   } catch (e) {

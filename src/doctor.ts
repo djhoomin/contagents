@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { docker, quiet } from './docker.ts';
 import { configPath, home, secretNames } from './home.ts';
-import { baseFingerprint } from './images.ts';
+import { baseFingerprint, baseRepo } from './images.ts';
 import { loadConfig, type Config } from './policy.ts';
 
 type Check = { ok: boolean; what: string; fix?: string };
@@ -42,7 +42,7 @@ export async function checkConfig(): Promise<Check[]> {
   const used = new Set(roles.flatMap((r) => Object.keys(r.services ?? {})));
   const needed = [...new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv)), ...[...used].map((s) => c.services[s].auth?.secretEnv)].filter((n) => n !== undefined);
   for (const n of new Set(needed)) out.push({ ok: names.has(n), what: `${n} is set`, fix: `Add ${n}=... to ${secrets}, with no quotes.` });
-  const base = `contagents-base:${baseFingerprint()}`;
+  const base = `${baseRepo(c.instance)}:${baseFingerprint()}`;
   const haveBase = !!(await quiet(['image', 'inspect', '-f', 'ok', base]));
   for (const [n, f] of Object.entries(c.folders)) {
     if (!haveBase) { out.push({ ok: true, what: `folder ${n} (container check waits for the first serve)` }); continue; }

@@ -5,6 +5,7 @@
   "hotImages": 5,
   "runTimeoutMs": 600000,
   "retentionDays": 90,
+  "coldDays": 30,
   "models": {
     "planner": { "provider": "claude", "model": "claude-haiku-5-5" },
     "agent": { "provider": "claude", "model": "claude-sonnet-5-5" }

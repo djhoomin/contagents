@@ -10,6 +10,7 @@ import type { Config, ModelRef, Plan } from './policy.ts';
 import { sign } from './token.ts';
 
 const REGISTRY = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
+const DELETABLE = 'REGISTRY_STORAGE_DELETE_ENABLED=true';
 const HARDEN = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--init'];
 
 export type Outcome = { answer: string } | { missing: string };
@@ -27,14 +28,7 @@ export class Runner {
     if (process.getuid?.() === 0) throw new Error('refusing to run as root, because agents run with this user ID');
     await this.sweep();
     const c = this.config;
-    if (!(await quiet(['start', this.registry])))
-      await docker(['run', '-d', '--name', this.registry, '--restart', 'unless-stopped', '-p', `127.0.0.1:${c.registryPort}:5000`, '-v', `${this.registry}:/var/lib/registry`, REGISTRY], { timeout: 300_000 });
-    // Docker's published port answers before the registry does, so wait for the API.
-    for (let i = 0; ; i++) {
-      try { if ((await fetch(`http://127.0.0.1:${c.registryPort}/v2/`)).ok) break; } catch { /* not up yet */ }
-      if (i > 60) throw new Error('the cold store registry did not start');
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    await this.startRegistry();
     // The broker gets only what it needs. Principals and token hashes stay on the host.
     mkdirSync(stateDir, { recursive: true });
     const brokerDir = join(stateDir, 'broker');
@@ -48,6 +42,33 @@ export class Runner {
     for (let i = 0; !(await quiet(['logs', this.broker])).includes('broker ready'); i++) {
       if (i > 40) throw new Error(`the broker did not start: ${await docker(['logs', this.broker]).catch(String)}`);
       await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  private async startRegistry() {
+    // A registry made by an earlier version cannot delete, so it is made again. Its images are in the volume and stay.
+    const env = await quiet(['inspect', '-f', '{{json .Config.Env}}', this.registry]);
+    if (env && !env.includes(`"${DELETABLE}"`)) await docker(['rm', '-f', this.registry]);
+    if (!(await quiet(['start', this.registry])))
+      await docker(['run', '-d', '--name', this.registry, '--restart', 'unless-stopped', '-e', DELETABLE, '-p', `127.0.0.1:${this.config.registryPort}:5000`, '-v', `${this.registry}:/var/lib/registry`, REGISTRY], { timeout: 300_000 });
+    await this.registryReady();
+  }
+
+  // Docker's published port answers before the registry does, so wait for the API.
+  private async registryReady() {
+    for (let i = 0; ; i++) {
+      try { if ((await fetch(`http://127.0.0.1:${this.config.registryPort}/v2/`)).ok) return; } catch { /* not up yet */ }
+      if (i > 60) throw new Error('the cold store registry did not start');
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+
+  async collectGarbage() {
+    try {
+      await docker(['exec', this.registry, 'registry', 'garbage-collect', '--delete-untagged', '/etc/docker/registry/config.yml'], { timeout: 600_000 });
+    } finally { // the registry remembers deleted layers until it restarts, which would corrupt later pushes
+      await docker(['restart', this.registry]);
+      await this.registryReady();
     }
   }
 

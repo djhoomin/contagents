@@ -46,13 +46,11 @@ An agent that lacks a tool or package can say so. The router then plans once mor
 
 A run with a writable folder or a service method other than GET is never repeated, because it may already have changed something. In these cases you get HTTP 409 with status `needs_access`, and you can reword the query.
 
-## Cold store cleanup
+## Image cleanup
 
-The registry is never pruned automatically. With the server stopped, this empties it, and images are rebuilt when they are next needed.
+When the server starts, before it accepts requests, it removes images that no request can reach any more. These are images built on an old base, or from a package that changed or left the catalogue. It also removes images unused for `coldDays`, which is 30 unless you change it, and 0 turns off the age limit. A removed image is rebuilt when it is next needed.
 
-```sh
-docker rm -f contagents-main-registry && docker volume rm contagents-main-registry
-```
+Docker's build cache is shared with your other projects and is left alone.
 
 ## Limits
 

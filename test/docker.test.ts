@@ -65,6 +65,7 @@ const wipe = () => {
   tryDk('rm', '-f', `${PREFIX}-registry`, `${PREFIX}-broker`);
   tryDk('volume', 'rm', `${PREFIX}-registry`);
   for (const i of tryDk('images', '-q', '127.0.0.1:15055/contagents').split('\n').filter(Boolean)) tryDk('rmi', '-f', i);
+  for (const t of tryDk('images', '--format', '{{.Tag}}', 'contagents-base-test').split('\n').filter(Boolean)) tryDk('rmi', `contagents-base-test:${t}`);
   tryDk('network', 'rm', `${PREFIX}-egress`);
   rmSync(root, { recursive: true, force: true });
 };
@@ -295,6 +296,48 @@ test('a second server is refused and leaves the first one working', async () => 
   plan = P();
   calls = [bash('echo still here')];
   assert.match((await run()).answer, /still here/);
+});
+
+test('startup removes unreachable and unused images and keeps the rest', { timeout: 300_000 }, async () => {
+  const tags = async () => ((await (await fetch('http://127.0.0.1:15055/v2/contagents/tags/list')).json()) as any).tags ?? [];
+  const row = (p: string) => app.db.prepare('SELECT * FROM images WHERE packages = ?').get(`["${p}"]`) as any;
+  calls = [];
+  for (const p of ['jq', 'tree']) { plan = P({ packages: [p] }); assert.equal((await run()).code, 200); }
+  const jq = row('jq'), tree = row('tree'), repo = '127.0.0.1:15055/contagents';
+  dk('tag', app.images.baseTag, `${repo}:orphan`);
+  dk('push', '-q', `${repo}:orphan`);
+  dk('tag', app.images.baseTag, 'contagents-base-test:old');
+  app.db.prepare('UPDATE images SET last_used = ? WHERE fingerprint = ?').run(Date.now() - 31 * 86_400_000, tree.fingerprint);
+  app.db.prepare('INSERT INTO images VALUES (?, ?, ?, 0, 0, ?)').run('oldbase', '["jq"]', `${repo}@sha256:${'0'.repeat(64)}`, Date.now());
+  const size = () => Number(dk('exec', `${PREFIX}-registry`, 'du', '-sk', '/var/lib/registry').split(/\s/)[0]);
+  const before = size();
+  await app.stop();
+  // A registry from an earlier version, which cannot delete.
+  dk('rm', '-f', `${PREFIX}-registry`);
+  dk('run', '-d', '--name', `${PREFIX}-registry`, '-p', '127.0.0.1:15055:5000', '-v', `${PREFIX}-registry:/var/lib/registry`, 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373');
+  const mainBases = dk('images', '-q', 'contagents-base');
+  app = await startServer(file);
+  assert.deepEqual(await tags(), [jq.fingerprint]);
+  assert.ok(size() < before, 'the registry did not shrink');
+  assert.deepEqual([row('tree'), app.db.prepare("SELECT 1 FROM images WHERE fingerprint = 'oldbase'").get()], [undefined, undefined]);
+  assert.equal(dk('images', '--format', '{{.Tag}}', 'contagents-base-test'), app.images.base);
+  assert.equal(dk('images', '-q', 'contagents-base'), mainBases);
+  // The kept image still pulls from cold, and a removed one can be pushed and pulled again.
+  tryDk('rmi', `${repo}:${jq.fingerprint}`);
+  tryDk('rmi', jq.ref);
+  plan = P({ packages: ['jq'] });
+  calls = [bash('jq --version')];
+  let r = await run();
+  assert.deepEqual([r.code, r.cache], [200, 'cold'], JSON.stringify(r));
+  plan = P({ packages: ['tree'] });
+  calls = [bash('tree --version')];
+  assert.equal((await run()).cache, 'built');
+  plan = P({ packages: ['jq'] });
+  calls = [];
+  assert.equal((await run()).cache, 'cold');
+  plan = P({ packages: ['tree'] });
+  r = await run();
+  assert.deepEqual([r.code, r.cache], [200, 'cold'], JSON.stringify(r));
 });
 
 test('a timeout removes everything', { timeout: 120_000 }, async () => {

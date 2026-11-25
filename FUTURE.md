@@ -22,7 +22,6 @@ These items were left out of v1 on purpose. Each one lists what would make it wo
 
 ## Cache
 
-- [ ] **Cold store garbage collection.** The registry grows without a limit until someone runs its garbage collector by hand.
 - [ ] **Plan cache.** An identical query still calls the planner. Add this if planner latency or cost becomes noticeable.
 - [ ] **Image expiry.** Images are rebuilt only when their fingerprint changes, so operating system patches need a new base digest.
 
