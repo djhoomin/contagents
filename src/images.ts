@@ -6,7 +6,7 @@ import { docker, quiet } from './docker.ts';
 import type { Config, Package } from './policy.ts';
 
 export const ROOT = join(import.meta.dirname, '..');
-const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'service.ts'];
+const IMAGE_FILES = ['Dockerfile', 'entrypoint.sh', 'service.ts', 'access.ts'];
 const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 24);
 
 export const baseFingerprint = () => sha(IMAGE_FILES.map((f) => readFileSync(join(ROOT, 'image', f), 'utf8')).join('\0'));

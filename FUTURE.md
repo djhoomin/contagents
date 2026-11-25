@@ -19,6 +19,7 @@ These items were left out of v1 on purpose. Each one lists what would make it wo
 - [ ] **Agent-written tools.** A builder agent writes new tools on demand. This needs review and signing before a tool can enter the catalogue.
 - [ ] **Folder subpaths.** Checking a path and then mounting it leaves a race with symlinks. Narrow access comes from smaller named folders in v1.
 - [ ] **Data flow control.** An agent with private data and a writable service can move data between them within the caller's grants.
+- [ ] **Caller-approved data escalation.** A run that needs another folder or service stops with `needs_access`. The caller could approve the exact addition, which keeps a person in control of new data access.
 
 ## Cache
 

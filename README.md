@@ -53,6 +53,12 @@ Role, principal, folder and package changes apply to the next request. Provider,
 
 Every accepted request is recorded in the `runs` table of `state/contagents.db`, including the query text. The broker's request log is in `docker logs contagents-main-broker`.
 
+## When access is missing
+
+An agent that lacks a tool or package can say so. The router then plans once more and starts a second container, and the response has `escalated`, `first_plan` and `missing`. The second plan may add tools and packages within your grants. It may not add a folder, a write mode or a service rule, because the agent's reason could come from a hostile document.
+
+A run with a writable folder or a service method other than GET is never repeated, because it may already have changed something. In these cases you get HTTP 409 with status `needs_access`, and you can reword the query.
+
 ## Cold store cleanup
 
 The registry is never pruned automatically. With the server stopped, this empties it, and images are rebuilt when they are next needed.

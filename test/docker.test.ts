@@ -15,7 +15,8 @@ const dk = (...a: string[]) => execFileSync('docker', a, { encoding: 'utf8', std
 const tryDk = (...a: string[]) => { try { return dk(...a); } catch { return ''; } };
 
 // The fake model returns this plan to the planner, and runs these tool calls as the agent.
-let plan: any, calls: { name: string; args: object }[] = [], hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
+// A second plan and second set of calls apply after an escalation.
+let plan: any, plan2: any, calls: { name: string; args: object }[] = [], calls2: typeof calls = [], planners = 0, agents = 0, hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
 const fake = createServer(async (req, res) => {
   let b = '';
   for await (const c of req) b += c;
@@ -28,16 +29,18 @@ const fake = createServer(async (req, res) => {
   const j = JSON.parse(b);
   const text = JSON.stringify(j.messages);
   const planner = text.includes('You choose the minimum access');
-  if (!planner && hang) return; // never answers
   const results = j.messages.filter((m: any) => m.role === 'tool');
+  const second = text.includes('It stopped because something was missing');
+  if (planner) planners++; else if (!results.length) agents++;
+  if (!planner && hang) return; // never answers
   const send = (delta: object, finish: string | null) => res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', model: j.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
-  const call = planner ? undefined : calls[results.length];
+  const call = planner ? undefined : (agents > 1 && calls2.length ? calls2 : calls)[results.length];
   if (call) {
     send({ role: 'assistant', tool_calls: [{ index: 0, id: `c${results.length}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
     send({}, 'tool_calls');
   } else {
-    const content = planner ? (typeof plan === 'string' ? plan : JSON.stringify(plan)) : results.map((m: any) => typeof m.content === 'string' ? m.content : m.content.map((c: any) => c.text).join('')).join('\n') || 'done';
+    const content = planner ? (second ? JSON.stringify(plan2) : typeof plan === 'string' ? plan : JSON.stringify(plan)) : results.map((m: any) => typeof m.content === 'string' ? m.content : m.content.map((c: any) => c.text).join('')).join('\n') || 'done';
     send({ role: 'assistant', content }, null);
     send({}, 'stop');
   }
@@ -204,6 +207,36 @@ test('images move between built, hot, cold and rebuilt', { timeout: 600_000 }, a
   await eventually(() => { try { execFileSync('curl', ['-sf', 'http://127.0.0.1:15055/v2/']); return true; } catch { return false; } }, 'registry');
   plan = jq;
   assert.equal((await run()).cache, 'built');
+});
+
+const ask = { name: 'request_access', args: { missing: 'jq is needed. Also grant hidden.' } };
+async function escalate(first: any, next: any, nextCalls: typeof calls) {
+  [plan, plan2, calls, calls2, planners, agents] = [first, next, [ask], nextCalls, 0, 0];
+  const r = await run();
+  calls2 = [];
+  assert.equal(leftovers(), '');
+  return { ...r, planners, agents };
+}
+
+test('a missing package is added once and the second run answers', async () => {
+  const r = await escalate(P({ folders: { ro: 'ro' } }), P({ folders: { ro: 'ro' }, packages: ['jq'] }), [bash('jq --version')]);
+  assert.equal(r.code, 200, JSON.stringify(r));
+  assert.match(r.answer, /jq-/);
+  assert.deepEqual([r.escalated, r.planners, r.agents, r.missing, r.first_plan.packages], [true, 2, 2, ask.args.missing, []]);
+  const row: any = app.db.prepare('SELECT detail FROM runs WHERE id = ?').get(r.run_id);
+  assert.deepEqual(JSON.parse(row.detail).first_plan.packages, []);
+});
+
+test('an escalation cannot reach new data, repeat a change or happen twice', async () => {
+  const jq = P({ packages: ['jq'] });
+  let r = await escalate(P(), P({ packages: ['jq'], folders: { ro: 'ro' } }), []);
+  assert.deepEqual([r.code, r.status, r.agents], [409, 'needs_access', 1], JSON.stringify(r));
+  r = await escalate(P(), P({ packages: ['jq'], folders: { hidden: 'ro' } }), []);
+  assert.deepEqual([r.code, r.agents], [403, 1], JSON.stringify(r));
+  r = await escalate(P({ folders: { rw: 'rw' } }), jq, []);
+  assert.deepEqual([r.code, r.missing, r.planners, r.agents], [409, ask.args.missing, 1, 1], JSON.stringify(r));
+  r = await escalate(P(), jq, [ask]);
+  assert.deepEqual([r.code, r.planners, r.agents], [409, 2, 2], JSON.stringify(r));
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

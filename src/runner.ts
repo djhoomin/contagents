@@ -11,6 +11,8 @@ import { sign } from './token.ts';
 const REGISTRY = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
 const HARDEN = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--init'];
 
+export type Outcome = { answer: string } | { missing: string };
+
 export class Runner {
   config: Config; secret = randomBytes(32).toString('hex');
   constructor(config: Config) { this.config = config; }
@@ -57,7 +59,7 @@ export class Runner {
     for (const n of nets) await quiet(['network', 'rm', n]);
   }
 
-  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal }): Promise<string> {
+  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal; agent: boolean }): Promise<Outcome> {
     const name = `${this.prefix}-${o.id}`;
     const provider = this.config.providers[o.model.provider];
     // Reusing pi's built-in provider name keeps its model metadata for Claude.
@@ -68,7 +70,7 @@ export class Runner {
     } } };
     const token = sign(this.secret, { run: o.id, ...o.model, services: o.plan.services, exp: Date.now() + o.timeoutMs + 30_000 });
     const hasServices = Object.keys(o.plan.services).length > 0;
-    const tools = [...o.plan.tools, ...(hasServices ? ['service_request'] : [])];
+    const tools = [...o.plan.tools, ...(hasServices ? ['service_request'] : []), ...(o.agent ? ['request_access'] : [])];
     const uid = process.getuid!(), gid = process.getgid!();
     const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
     try {
@@ -82,6 +84,7 @@ export class Runner {
         '--mode', 'rpc', '--no-session', '-ne', '-ns', '-np', '-nc', '-na', '--no-mcp', '--offline',
         '--model', `${piProvider}/${o.model.model}`, ...(tools.length ? ['--tools', tools.join(',')] : ['--no-tools']),
         ...(hasServices ? ['-e', '/opt/contagents/service.ts'] : []),
+        ...(o.agent ? ['-e', '/opt/contagents/access.ts'] : []),
       ], { env: { CTA_TOKEN: token, CTA_MODELS_JSON: JSON.stringify(models) } });
       signal.throwIfAborted();
       return await converse(name, o.prompt, signal);
@@ -96,12 +99,12 @@ export class Runner {
   }
 }
 
-function converse(container: string, prompt: string, signal: AbortSignal): Promise<string> {
+function converse(container: string, prompt: string, signal: AbortSignal): Promise<Outcome> {
   return new Promise((ok, fail) => {
     const p = spawn('docker', ['start', '-ai', container], { signal, stdio: 'pipe' });
     const decoder = new StringDecoder('utf8');
     let buffer = '', stderr = '', last: any = null;
-    const done = (err: Error | null, text = '') => { p.kill(); err ? fail(err) : ok(text); };
+    const done = (got: Error | Outcome) => { p.kill(); got instanceof Error ? fail(got) : ok(got); };
     p.on('error', fail);
     p.stdin.on('error', () => {});
     p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
@@ -116,10 +119,12 @@ function converse(container: string, prompt: string, signal: AbortSignal): Promi
         try { e = JSON.parse(line); } catch { continue; }
         if (e.type === 'response' && e.success === false) return done(new Error(`pi rejected the prompt: ${e.error}`));
         if (e.type === 'response' && e.data?.disposition === 'handled') return done(new Error('pi treated the prompt as a command'));
+        // The caller removes the container once this returns.
+        if (e.type === 'tool_execution_start' && e.toolName === 'request_access' && typeof e.args?.missing === 'string') return done({ missing: e.args.missing.slice(0, 500) });
         if (e.type === 'message_end' && e.message?.role === 'assistant') last = e.message;
         if (e.type === 'agent_settled') {
           if (!last || e.aborted || last.stopReason !== 'stop') return done(new Error(`the agent stopped early: ${last?.errorMessage ?? last?.stopReason ?? 'no answer'}`));
-          return done(null, last.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join(''));
+          return done({ answer: last.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('') });
         }
       }
     });

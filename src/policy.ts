@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { safePath, under, type ServiceRule } from './token.ts';
 
 export type Mode = 'ro' | 'rw';
@@ -28,6 +29,7 @@ export type Config = {
 };
 
 export class Denied extends Error {}
+export class NeedsAccess extends Error {}
 export const TOOLS = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'];
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
@@ -136,4 +138,19 @@ export function authorize(plan: Plan, g: Grants): void {
   for (const [s, rules] of Object.entries(plan.services)) for (const r of rules) for (const m of r.methods)
     if (!has(g.services, s) || !g.services[s].some((x) => x.methods.includes(m) && under(r.pathPrefix, x.pathPrefix)))
       throw new Denied(`service "${s}" ${m} ${r.pathPrefix} is not granted`);
+}
+
+// A rerun must not repeat a change the first run may have made.
+export const canEscalate = (first: Plan) =>
+  Object.values(first.folders).every((m) => m === 'ro') && Object.values(first.services).flat().every((r) => r.methods.every((m) => m === 'GET'));
+
+// The reason for an escalation can come from a hostile document, so it may never reach new data or a new destination.
+export function authorizeEscalation(first: Plan, second: Plan): void {
+  const reach = (p: Plan) => ({
+    folders: { ...p.folders },
+    services: Object.fromEntries(Object.entries(p.services).map(([s, rules]) => [s, rules.map((r) => `${[...new Set(r.methods)].sort()} ${r.pathPrefix}`).sort()])),
+  });
+  if (!isDeepStrictEqual(reach(first), reach(second))) throw new NeedsAccess('more folders or services cannot be added during a run');
+  if (second.tools.every((t) => first.tools.includes(t)) && second.packages.every((p) => first.packages.includes(p)))
+    throw new NeedsAccess('no further tool or package was found');
 }

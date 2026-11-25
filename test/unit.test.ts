@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { allowedService, badModelRequest } from '../broker/check.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
-import { Denied, authenticate, authorize, hashToken, loadConfig, type Grants } from '../src/policy.ts';
+import { Denied, NeedsAccess, authenticate, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
 
 const grants: Grants = {
@@ -41,6 +41,23 @@ test('the planner sees only granted catalogue entries', () => {
   const c: any = { packages: { jq: { description: 'JSON' }, secretpkg: { description: 'x' } }, folders: { data: { description: 'd' }, out: { description: 'o' }, hr: { description: 'salaries' } }, services: { github: { description: 'g' } } };
   const p = plannerPrompt(c, grants, [['jq']], 'hi');
   assert.ok(p.includes('jq') && !p.includes('secretpkg') && !p.includes('salaries') && !p.includes('bash":'));
+});
+
+test('an escalation may add tools and packages and nothing else', () => {
+  const rule = (methods: string[], pathPrefix: string) => ({ svc: [{ methods, pathPrefix }] });
+  const first: Grants = { tools: ['read'], packages: [], folders: { data: 'ro' }, services: rule(['GET'], '/a') };
+  authorizeEscalation(first, { ...first, packages: ['jq'] });
+  authorizeEscalation(first, { ...first, tools: ['bash'], packages: ['jq'] });
+  const bad: Partial<Grants>[] = [
+    {}, { tools: [] }, { tools: ['bash'], folders: { data: 'rw' } }, { tools: ['bash'], folders: { data: 'ro', hr: 'ro' } }, { tools: ['bash'], folders: {} },
+    { tools: ['bash'], services: rule(['GET', 'POST'], '/a') }, { tools: ['bash'], services: rule(['GET'], '/') },
+    { tools: ['bash'], services: { ...first.services, other: first.services.svc } },
+    { tools: ['bash'], services: { svc: [...first.services.svc, { methods: ['GET'], pathPrefix: '/b' }] } },
+  ];
+  for (const b of bad) assert.throws(() => authorizeEscalation(first, { ...first, ...b }), NeedsAccess, JSON.stringify(b));
+  assert.ok(canEscalate(first));
+  assert.ok(!canEscalate({ ...first, folders: { data: 'rw' } }));
+  assert.ok(!canEscalate({ ...first, services: rule(['GET', 'POST'], '/a') }));
 });
 
 test('file types are counted without names or symlinks', () => {
