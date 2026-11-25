@@ -35,6 +35,5 @@ These items were left out of v1 on purpose. Each one lists what would make it wo
 
 - [ ] **OpenTelemetry export.** Events could be sent to LangSmith, Langfuse or Phoenix. It should be off by default, because traces hold private content.
 - [ ] **Web dashboard.** Runs are visible only in the terminal and through the API.
-- [ ] **Event retention.** The events table grows without a limit.
 - [ ] **Background service.** A launchd or systemd unit would start the server at login.
 - [ ] **Rootless Docker and SELinux.** Setup refuses both, because folder mounts need user ID mapping or labels.

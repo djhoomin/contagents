@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { openDb } from './db.ts';
+import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
@@ -19,6 +19,14 @@ export async function startServer(configFile: string, log: (line: string) => voi
   const images = new Images(boot, db);
   const runner = new Runner(boot);
   let active = 0, ready = false;
+
+  const cleanup = () => {
+    try {
+      const removed = prune(db, loadConfig(configFile).retentionDays);
+      if (removed) log(`Removed ${removed} old ${removed === 1 ? 'run' : 'runs'} from the history.`);
+    } catch (e) { console.error('history cleanup failed:', (e as Error).message); }
+  };
+  const daily = setInterval(cleanup, 86_400_000);
 
   async function handle(id: string, principal: string, query: string, signal: AbortSignal, stream: Emit) {
     const began = Date.now();
@@ -152,11 +160,11 @@ export async function startServer(configFile: string, log: (line: string) => voi
   const server = createServer(route);
   // The port is the lock. Claiming it first stops a second server from replacing this one's broker.
   // shortcut: two servers with one instance name and different ports still collide, add a lock file if that happens.
-  await new Promise<void>((ok, fail) => {
-    server.once('error', (e: NodeJS.ErrnoException) => fail(e.code === 'EADDRINUSE' ? new Error(`Port ${boot.port} is already in use. Contagents may already be running in another terminal.`) : e));
-    server.listen(boot.port, '127.0.0.1', ok);
-  });
   try {
+    await new Promise<void>((ok, fail) => {
+      server.once('error', (e: NodeJS.ErrnoException) => fail(e.code === 'EADDRINUSE' ? new Error(`Port ${boot.port} is already in use. Contagents may already be running in another terminal.`) : e));
+      server.listen(boot.port, '127.0.0.1', ok);
+    });
     db.prepare("UPDATE runs SET status = 'interrupted' WHERE status = 'running'").run();
     log('Preparing the base image. The first time takes a few minutes.');
     await images.ensureBase();
@@ -164,7 +172,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const secrets = join(dir, 'secrets.env');
     await runner.start(join(dir, 'state'), existsSync(secrets) ? secrets : null);
     ready = true;
+    cleanup();
   } catch (e) {
+    clearInterval(daily);
     server.closeAllConnections();
     server.close();
     db.close();
@@ -173,6 +183,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   return {
     port: boot.port, db, images, runner,
     async stop() {
+      clearInterval(daily);
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
       while (active) await new Promise((r) => setTimeout(r, 100));

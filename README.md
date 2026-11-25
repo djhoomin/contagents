@@ -30,6 +30,8 @@ Role, principal, folder and package changes apply to the next request. Provider,
 
 Everything stays in `state/contagents.db` on this machine. It holds queries, answers and the first 500 characters of each tool call, and it does not hold tool output. Costs are pi's estimates, and local models show none.
 
+Runs and their events are deleted after `retentionDays`, which is 90 unless you change it in `config.json`. Set it to 0 to keep everything. Cleanup happens when the server starts and once a day.
+
 ## API
 
 All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front before exposing them beyond one machine.

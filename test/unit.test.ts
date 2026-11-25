@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { allowedService, badModelRequest } from '../broker/check.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
+import { openDb, prune } from '../src/db.ts';
 import { fromPi } from '../src/events.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
@@ -165,4 +166,19 @@ test('local model URLs are rewritten for containers', () => {
   assert.equal(forContainer('http://localhost:8000/v1'), 'http://host.docker.internal:8000/v1');
   assert.equal(forContainer('http://127.0.0.1'), 'http://host.docker.internal');
   assert.equal(forContainer('http://localhost.example.com/v1'), 'http://localhost.example.com/v1');
+});
+
+test('old runs are removed with their events and their text', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cta-')), db = openDb(join(dir, 'x.db')), day = 86_400_000, now = 100 * day;
+  for (const [id, at, status] of [['old', 9, 'ok'], ['edge', 10, 'ok'], ['new', 99, 'ok'], ['busy', 1, 'running']] as const) {
+    db.prepare('INSERT INTO runs (id, at, principal, query, status) VALUES (?, ?, ?, ?, ?)').run(id, at * day, 'me', `secret-${id}`, status);
+    db.prepare('INSERT INTO events VALUES (?, 0, ?, ?)').run(id, at * day, '{}');
+  }
+  const ids = (sql: string) => db.prepare(sql).all().map((r: any) => r.id).sort();
+  assert.equal(prune(db, 0, now), 0);
+  assert.equal(prune(db, 90, now), 1);
+  for (const sql of ['SELECT id FROM runs', 'SELECT run_id id FROM events']) assert.deepEqual(ids(sql), ['busy', 'edge', 'new']);
+  const disk = readdirSync(dir).map((f) => readFileSync(join(dir, f), 'latin1')).join('');
+  assert.ok(disk.includes('secret-new') && !disk.includes('secret-old'));
+  db.close();
 });

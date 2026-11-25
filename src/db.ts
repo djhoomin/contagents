@@ -6,6 +6,7 @@ export function openDb(file: string) {
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS images (
       fingerprint TEXT PRIMARY KEY, packages TEXT NOT NULL, ref TEXT NOT NULL,
       hot INTEGER NOT NULL, uses INTEGER NOT NULL, last_used INTEGER NOT NULL);
@@ -19,3 +20,18 @@ export function openDb(file: string) {
   return db;
 }
 export type Db = ReturnType<typeof openDb>;
+
+// Removes runs older than the limit with their events, and keeps any that are still running. Zero days keeps everything.
+export function prune(db: Db, days: number, now = Date.now()): number {
+  if (!days) return 0;
+  const old = "SELECT id FROM runs WHERE at < ? AND status <> 'running'", cutoff = now - days * 86_400_000;
+  db.exec('BEGIN IMMEDIATE');
+  let removed: number;
+  try {
+    db.prepare(`DELETE FROM events WHERE run_id IN (${old})`).run(cutoff);
+    removed = Number(db.prepare(`DELETE FROM runs WHERE id IN (${old})`).run(cutoff).changes);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  if (removed) db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); // the write-ahead log would otherwise keep the deleted text
+  return removed;
+}

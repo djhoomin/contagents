@@ -18,7 +18,7 @@ export type Grants = {
 };
 export type Plan = Grants;
 export type Config = {
-  instance: string; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number;
+  instance: string; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number;
   models: { planner: ModelRef; agent: ModelRef };
   providers: Record<string, Provider>;
   packages: Record<string, Package>;
@@ -52,12 +52,13 @@ const keysAre = (o: object, allowed: string[]) => Object.keys(o).every((k) => al
 export function loadConfig(file: string): Config {
   const raw = JSON.parse(readFileSync(file, 'utf8'));
   const c: Config = {
-    instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000,
+    instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90,
     packages: {}, folders: {}, services: {}, ...raw,
   };
   for (const key of ['providers', 'packages', 'folders', 'services', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
   for (const key of ['port', 'registryPort', 'maxRuns', 'hotImages', 'runTimeoutMs'] as const) must(Number.isInteger(c[key]) && c[key] > 0, `${key} must be a positive integer`);
+  must(Number.isInteger(c.retentionDays) && c.retentionDays >= 0, 'retentionDays must be a whole number of days, or 0 to keep everything');
   for (const key of ['providers', 'packages', 'folders', 'services', 'principals', 'roles'] as const)
     for (const n of Object.keys(c[key])) must(NAME.test(n), `${key} name "${n}" is invalid`);
   for (const [n, p] of Object.entries(c.providers)) {
