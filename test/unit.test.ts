@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { allowedService, badModelRequest } from '../broker/check.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
+import { fromPi } from '../src/events.ts';
+import { forContainer } from '../src/setup.ts';
+import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { Denied, NeedsAccess, authenticate, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
@@ -142,4 +145,24 @@ test('config loading fails closed', () => {
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);
+});
+
+test('untrusted text cannot control the terminal', () => {
+  assert.equal(clean('a\x1b]52;c;evil\x07b\x9b2J\u202ec\r\nd\te'), 'a]52;c;evilb2Jc\nd\te');
+  const line = describe({ type: 'tool_started', tool: 'bash', args: 'x\n\x1b[2K✓ fake' }).line!;
+  assert.ok(!/[\n\x1b]/.test(line));
+});
+
+test('pi records become bounded events', () => {
+  assert.deepEqual(fromPi({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'x'.repeat(900) } }, 'agent'), { type: 'tool_started', tool: 'bash', args: 'x'.repeat(500) });
+  assert.deepEqual(fromPi({ type: 'message_end', message: { role: 'assistant', model: 'm', usage: { input: 2, cacheRead: 3, output: 'x', cost: { total: -1 } } } }, 'planner'),
+    { type: 'model_call', phase: 'planner', model: 'm', input: 5, output: 0, cost: 0, ms: 0 });
+  assert.equal(fromPi({ type: 'tool_execution_start', toolName: 'x' }, 'planner'), null);
+  assert.equal(fromPi({ type: 'message_update' }, 'agent'), null);
+});
+
+test('local model URLs are rewritten for containers', () => {
+  assert.equal(forContainer('http://localhost:8000/v1'), 'http://host.docker.internal:8000/v1');
+  assert.equal(forContainer('http://127.0.0.1'), 'http://host.docker.internal');
+  assert.equal(forContainer('http://localhost.example.com/v1'), 'http://localhost.example.com/v1');
 });

@@ -10,48 +10,33 @@ Contagents takes a query and a credential, works out the least access the job ne
 
 ## Set up
 
-You need Node 24 or newer and Docker 28 or newer. On macOS with Colima, every granted folder and this project must be inside your home folder.
+You need Node 24 or newer and Docker 28 or newer, on macOS or Linux. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and SELinux-enforcing Docker are not supported yet.
 
-1. Create the config folder, and the example data folder that `config.example.json` grants.
+```sh
+./install.sh
+contagents serve
+contagents run "What is in my data folder?"    # in another terminal
+```
 
-   ```sh
-   mkdir -p ~/contagents-conf ~/contagents-data/reports
-   cp config.example.json ~/contagents-conf/config.json
-   ```
+`install.sh` links `contagents` into `~/.local/bin` and runs `contagents setup`. Setup checks the machine, asks for a model, a key and a folder, and makes a token. It writes to `~/.contagents`, or to `CONTAGENTS_HOME` if that is set. You can run it again at any time, and it never replaces a config or a key. `contagents doctor` repeats the checks.
 
-2. Create `~/contagents-conf/secrets.env`, run `chmod 600` on it, and put your keys in it. Values must not be quoted. `GITHUB_TOKEN` is needed only if you use the `github` service.
+To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and put `GITHUB_TOKEN=...` in `secrets.env` with no quotes.
 
-   ```
-   ANTHROPIC_API_KEY=...
-   GITHUB_TOKEN=...
-   ```
+Role, principal, folder and package changes apply to the next request. Provider, service, model, secret and limit changes need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
 
-3. Run `node src/cli.ts token`. Keep the token, and put the hash in `config.json` as the `tokenSha256` of principal `dj`.
+## Watching runs
 
-4. Check the rest of `config.json`. Every folder path must exist and may start with `~/`. Folders must be real directories that do not overlap each other or the folder holding `config.json`. To use GitHub, replace `your-org/your-repo` in role `triager`. Otherwise remove `triager` from the principal's roles.
+`contagents run` shows each step as it happens and streams the answer. `contagents runs` lists your recent runs with time and cost. `contagents show <run-id>` shows a timeline with the plan, image, model calls, tool calls, service calls and refusals. Add `--json` to `run` or `show` for scripts.
 
-5. Put a file in `~/contagents-data/reports`, then start the server. The first start builds the base image and takes a few minutes.
-
-   ```sh
-   node src/cli.ts serve ~/contagents-conf/config.json
-   ```
-
-6. Send a request from another terminal.
-
-   ```sh
-   export CONTAGENTS_TOKEN=the-token-from-step-3
-   node src/cli.ts run "Which files are in the reports folder, and what do they contain?"
-   ```
-
-The server creates `state/` beside the config.
-
-Role, principal, folder and package changes apply to the next request. Provider, service, model, secret and limit changes need a restart. To use a local OpenAI-compatible server, point `models` at the `local` provider.
+Everything stays in `state/contagents.db` on this machine. It holds queries, answers and the first 500 characters of each tool call, and it does not hold tool output. Costs are pi's estimates, and local models show none.
 
 ## API
 
-`POST /v1/runs` on 127.0.0.1 takes `{"query": "..."}` and a bearer token. It returns `run_id`, `status`, `answer`, the `plan` that was granted, and `cache` (`base`, `hot`, `cold` or `built`). Put a TLS proxy in front before exposing it beyond one machine.
+All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front before exposing them beyond one machine.
 
-Every accepted request is recorded in the `runs` table of `state/contagents.db`, including the query text. The broker's request log is in `docker logs contagents-main-broker`.
+- `POST /v1/runs` takes `{"query": "..."}` and returns `run_id`, `status`, `answer`, `plan` and `cache` (`base`, `hot`, `cold` or `built`). With `Accept: application/x-ndjson` it returns one event per line and ends with a `result` line that carries the status in `code`.
+- `GET /v1/runs` lists your last 50 runs.
+- `GET /v1/runs/<id>` returns one of your runs with its events.
 
 ## When access is missing
 

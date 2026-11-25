@@ -12,6 +12,9 @@ export function openDb(file: string) {
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY, at INTEGER NOT NULL, principal TEXT NOT NULL, query TEXT NOT NULL,
       plan TEXT, image TEXT, cache TEXT, status TEXT NOT NULL, detail TEXT, ms INTEGER);
+    CREATE TABLE IF NOT EXISTS events (
+      run_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY (run_id, seq)) WITHOUT ROWID;
   `);
   return db;
 }

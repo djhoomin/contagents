@@ -18,7 +18,7 @@
     "poppler": { "manager": "apt", "spec": "poppler-utils", "description": "Reads PDF files, with pdftotext and pdfinfo" }
   },
   "folders": {
-    "reports": { "path": "~/contagents-data/reports", "description": "Reports and documents" }
+    "data": { "path": "~/contagents-data", "description": "Reports and documents" }
   },
   "services": {
     "github": {
@@ -32,13 +32,13 @@
     "analyst": {
       "tools": ["read", "grep", "find", "ls", "bash"],
       "packages": ["pandas", "jq", "poppler"],
-      "folders": { "reports": "ro" }
+      "folders": { "data": "ro" }
     },
     "triager": {
       "services": { "github": [{ "methods": ["GET", "POST"], "pathPrefix": "/repos/your-org/your-repo/issues" }] }
     }
   },
   "principals": {
-    "dj": { "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000", "roles": ["analyst", "triager"] }
+    "me": { "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000", "roles": ["analyst", "triager"] }
   }
 }

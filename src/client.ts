@@ -1,0 +1,83 @@
+import { request } from 'node:http';
+import { apiUrl, readToken } from './home.ts';
+import { Progress, access, clean, describe, secs, usage } from './ui.ts';
+
+const HINTS: Record<number, string> = {
+  401: 'The token was not accepted. Run "contagents setup" or set CONTAGENTS_TOKEN.',
+  429: 'Too many runs are active. Try again when one finishes.',
+};
+const fail = (message: string) => { console.error(message); process.exitCode = 1; };
+
+// node:http has no response timeout, and fetch gives up after five minutes.
+function call(method: string, path: string, body?: object): Promise<{ code: number; res: import('node:http').IncomingMessage }> {
+  return new Promise((ok, bad) => {
+    const url = apiUrl();
+    const req = request(url + path, { method, headers: { authorization: `Bearer ${readToken()}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
+      (res) => ok({ code: res.statusCode!, res }));
+    req.on('error', (e: NodeJS.ErrnoException) => bad(e.code === 'ECONNREFUSED' ? new Error(`Nothing is listening at ${url}. Start it with "contagents serve".`) : e));
+    req.end(body && JSON.stringify(body));
+  });
+}
+async function json(res: AsyncIterable<any>): Promise<any> {
+  let text = '';
+  for await (const c of res) text += c;
+  return JSON.parse(text);
+}
+const refused = async (code: number, res: any) => fail(HINTS[code] ?? clean((await json(res).catch(() => ({}))).error ?? `The server replied ${code}.`));
+
+export async function run(query: string, asJson: boolean) {
+  const { code, res } = await call('POST', '/v1/runs', { query });
+  res.setEncoding('utf8');
+  if (code !== 200) return refused(code, res);
+  const began = Date.now(), progress = new Progress();
+  let buffer = '', result: any, id = '', shown = '', input = 0, output = 0, cost = 0;
+  progress.start();
+  process.once('SIGINT', () => { progress.stop(); console.error('Cancelled. The container is being removed.'); process.exit(130); });
+  try {
+    for await (const chunk of res) {
+      buffer += chunk;
+      for (let i: number; (i = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(i + 1)) {
+        const e = JSON.parse(buffer.slice(0, i));
+        if (e.type === 'accepted') id = e.run_id;
+        else if (e.type === 'result') result = e;
+        else {
+          if (e.type === 'model_call') { input += e.input; output += e.output; cost += e.cost; }
+          if (e.type === 'text') shown += e.delta; else if (e.type === 'thinking') shown = '';
+          if (!(asJson && e.type === 'text')) progress.event(e);
+        }
+      }
+    }
+  } catch { /* reported below, because there is no result */ }
+  progress.stop();
+  if (!result) return fail(`The server closed the connection before run ${id} finished.`);
+  const { type: _, code: status, ...body } = result;
+  if (asJson) console.log(JSON.stringify(body, null, 2));
+  else if (status === 200 && !(process.stdout.isTTY && shown === body.answer)) console.log(clean(body.answer)); // not already streamed
+  else if (status !== 200) console.error(`✗ ${clean(body.status)}. ${clean(body.error)}${body.missing ? `\n  The agent needed this. ${clean(body.missing)}` : ''}`);
+  console.error(`\n${status === 200 ? 'Done' : 'Stopped'} in ${secs(Date.now() - began)}, ${usage({ input, output, cost })}. Details: contagents show ${id}`);
+  if (status !== 200) process.exitCode = 1;
+}
+
+export async function runs() {
+  const { code, res } = await call('GET', '/v1/runs');
+  if (code !== 200) return refused(code, res);
+  const list = (await json(res)).runs;
+  if (!list.length) return console.log('There are no runs yet.');
+  for (const r of list) console.log([r.id, new Date(r.at).toLocaleString().padEnd(22), clean(r.status).padEnd(19), (r.ms == null ? '' : secs(r.ms)).padStart(8),
+    (r.usage.cost ? `$${r.usage.cost.toFixed(4)}` : '').padStart(8), (r.cache ?? '').padEnd(5), clean(r.query).replace(/\s+/g, ' ').slice(0, 60)].join('  '));
+}
+
+export async function show(id: string, asJson: boolean) {
+  if (!/^[0-9a-f]{16}$/.test(id)) return fail('A run ID has 16 letters and digits. "contagents runs" lists them.');
+  const { code, res } = await call('GET', `/v1/runs/${id}`);
+  if (code !== 200) return refused(code, res);
+  const r = await json(res);
+  if (asJson) return console.log(JSON.stringify(r, null, 2));
+  console.log(`Query    ${clean(r.query)}\nStatus   ${clean(r.status)}\nTime     ${new Date(r.at).toLocaleString()}${r.ms == null ? '' : `, took ${secs(r.ms)}`}\nAccess   ${clean(access(r.plan))}\nImage    ${r.cache ?? 'none'}\nUsage    ${usage(r.usage)}\n`);
+  for (const e of r.events) {
+    const text = e.type === 'model_call' ? `  ${clean(e.phase)} called ${clean(e.model)}, ${usage(e)}, ${secs(e.ms)}` : describe(e).line ?? (describe(e).status && `… ${describe(e).status}`);
+    if (text) console.log(`${`+${secs(e.at - r.at)}`.padStart(9)}  ${text}`);
+  }
+  if (r.result?.answer) console.log(`\n${clean(r.result.answer)}`);
+  else if (r.result?.error) console.log(`\n${clean(r.result.error)}`);
+}

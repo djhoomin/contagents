@@ -10,7 +10,6 @@ These items were left out of v1 on purpose. Each one lists what would make it wo
 
 ## Runs
 
-- [ ] **Streaming output.** Runs return one final response in v1.
 - [ ] **Multi-turn sessions.** Every run starts with no memory of earlier runs.
 - [ ] **Multiple hosts.** Single-flight builds and the concurrency cap live in one process, so more hosts need a shared queue and lock.
 
@@ -31,3 +30,11 @@ These items were left out of v1 on purpose. Each one lists what would make it wo
 
 - [ ] **gVisor or micro-VM runtime.** Plain containers share a kernel, so a kernel exploit would escape.
 - [ ] **Less privileged Docker access.** Access to the Docker socket makes the router equivalent to root on its host.
+
+## Setup and observability
+
+- [ ] **OpenTelemetry export.** Events could be sent to LangSmith, Langfuse or Phoenix. It should be off by default, because traces hold private content.
+- [ ] **Web dashboard.** Runs are visible only in the terminal and through the API.
+- [ ] **Event retention.** The events table grows without a limit.
+- [ ] **Background service.** A launchd or systemd unit would start the server at login.
+- [ ] **Rootless Docker and SELinux.** Setup refuses both, because folder mounts need user ID mapping or labels.

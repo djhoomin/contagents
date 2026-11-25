@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { docker, quiet } from './docker.ts';
+import { fromPi, type Emit } from './events.ts';
 import { ROOT } from './images.ts';
 import type { Config, ModelRef, Plan } from './policy.ts';
 import { sign } from './token.ts';
@@ -42,12 +43,24 @@ export class Runner {
     await docker(['build', '-q', '-t', 'contagents-broker', '-f', join(ROOT, 'broker/Dockerfile'), ROOT], { timeout: 600_000 });
     if (!(await quiet(['network', 'inspect', `${this.prefix}-egress`]))) await docker(['network', 'create', `${this.prefix}-egress`]);
     await docker(['run', '-d', '--name', this.broker, '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
-      '--user', '10001:10001', '--memory', '512m', '--pids-limit', '128', '--mount', `type=bind,src=${brokerDir},dst=/config,readonly`,
+      '--user', `${process.getuid!()}:${process.getgid!()}`, '--log-driver', 'json-file', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3', '--memory', '512m', '--pids-limit', '128', '--mount', `type=bind,src=${brokerDir},dst=/config,readonly`,
       ...(secretsFile ? ['--env-file', secretsFile] : []), '-e', 'CTA_HMAC', 'contagents-broker'], { env: { CTA_HMAC: this.secret } });
     for (let i = 0; !(await quiet(['logs', this.broker])).includes('broker ready'); i++) {
       if (i > 40) throw new Error(`the broker did not start: ${await docker(['logs', this.broker]).catch(String)}`);
       await new Promise((r) => setTimeout(r, 250));
     }
+  }
+
+  // Broker lines for this run, including refused calls.
+  async brokerCalls(id: string, since: number): Promise<{ method: string; url: string; status: number; note: string }[]> {
+    const out = await quiet(['logs', '--since', new Date(since).toISOString(), this.broker]);
+    return out.split('\n').flatMap((line) => {
+      try {
+        const { run, method, url, status, note } = JSON.parse(line);
+        // run IDs are fixed-length hex, so a prefix cannot match another run
+        return String(run).startsWith(id) && (status >= 400 || String(url).startsWith('/service/')) ? [{ method, url, status, note }] : [];
+      } catch { return []; }
+    }).slice(0, 200);
   }
 
   // Removes everything an earlier process left behind. The registry is kept.
@@ -59,7 +72,7 @@ export class Runner {
     for (const n of nets) await quiet(['network', 'rm', n]);
   }
 
-  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal; agent: boolean }): Promise<Outcome> {
+  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal; agent: boolean; emit: Emit }): Promise<Outcome> {
     const name = `${this.prefix}-${o.id}`;
     const provider = this.config.providers[o.model.provider];
     // Reusing pi's built-in provider name keeps its model metadata for Claude.
@@ -87,7 +100,7 @@ export class Runner {
         ...(o.agent ? ['-e', '/opt/contagents/access.ts'] : []),
       ], { env: { CTA_TOKEN: token, CTA_MODELS_JSON: JSON.stringify(models) } });
       signal.throwIfAborted();
-      return await converse(name, o.prompt, signal);
+      return await converse(name, o.prompt, signal, o.agent, o.emit);
     } catch (e) {
       if (signal.aborted) throw new Error(o.signal.aborted ? 'the caller disconnected' : 'the run timed out');
       throw e;
@@ -99,7 +112,7 @@ export class Runner {
   }
 }
 
-function converse(container: string, prompt: string, signal: AbortSignal): Promise<Outcome> {
+function converse(container: string, prompt: string, signal: AbortSignal, agent: boolean, emit: Emit): Promise<Outcome> {
   return new Promise((ok, fail) => {
     const p = spawn('docker', ['start', '-ai', container], { signal, stdio: 'pipe' });
     const decoder = new StringDecoder('utf8');
@@ -117,6 +130,9 @@ function converse(container: string, prompt: string, signal: AbortSignal): Promi
         buffer = buffer.slice(i + 1);
         let e: any;
         try { e = JSON.parse(line); } catch { continue; }
+        if (e === null || typeof e !== 'object') continue;
+        const event = fromPi(e, agent ? 'agent' : 'planner');
+        if (event) emit(event);
         if (e.type === 'response' && e.success === false) return done(new Error(`pi rejected the prompt: ${e.error}`));
         if (e.type === 'response' && e.data?.disposition === 'handled') return done(new Error('pi treated the prompt as a command'));
         // The caller removes the container once this returns.

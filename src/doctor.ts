@@ -1,0 +1,59 @@
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { docker, quiet } from './docker.ts';
+import { configPath, home, secretNames } from './home.ts';
+import { baseFingerprint } from './images.ts';
+import { loadConfig, type Config } from './policy.ts';
+
+type Check = { ok: boolean; what: string; fix?: string };
+const linux = process.platform === 'linux';
+
+export async function checkDocker(): Promise<Check[]> {
+  const out: Check[] = [];
+  const [major] = process.versions.node.split('.').map(Number);
+  out.push({ ok: major >= 24, what: `Node ${process.versions.node}`, fix: 'Install Node 24 or newer.' });
+  out.push({ ok: process.getuid?.() !== 0, what: 'not running as root', fix: 'Run as a normal user, because agents run with your user ID.' });
+  let info: any;
+  try { info = JSON.parse(await docker(['info', '-f', '{{json .}}'], { timeout: 20_000 })); } catch (e) {
+    const m = (e as Error).message;
+    out.push({ ok: false, what: 'Docker is reachable', fix: /ENOENT/.test(m) ? (linux ? 'Install Docker Engine from docs.docker.com/engine/install.' : 'Install Docker Desktop, or run "brew install colima docker" and "colima start".')
+      : /permission denied/i.test(m) ? 'Run "sudo usermod -aG docker $USER", then log out and in. This group is equivalent to root.'
+      : linux ? 'Run "sudo systemctl start docker".' : 'Start Docker Desktop, or run "colima start".' });
+    return out;
+  }
+  if (!info.ServerVersion) return [...out, { ok: false, what: 'Docker is reachable', fix: linux ? 'Run "sudo systemctl start docker", and check that you may use Docker.' : 'Start Docker Desktop, or run "colima start".' }];
+  out.push({ ok: parseInt(info.ServerVersion) >= 28, what: `Docker ${info.ServerVersion}`, fix: 'Update Docker to 28 or newer, which isolated networks need.' });
+  const security = (info.SecurityOptions ?? []).join(' ');
+  out.push({ ok: !security.includes('name=rootless'), what: 'Docker is not rootless', fix: 'Use rootful Docker. Rootless Docker maps user IDs, so agents cannot use your folders.' });
+  out.push({ ok: !security.includes('name=selinux'), what: 'Docker does not enforce SELinux labels', fix: 'SELinux blocks the folder mounts, and Contagents does not label folders for it yet.' });
+  return out;
+}
+
+export async function checkConfig(): Promise<Check[]> {
+  const out: Check[] = [];
+  let c: Config;
+  if (!existsSync(configPath())) return [{ ok: false, what: `config at ${configPath()}`, fix: 'Run "contagents setup".' }];
+  try { c = loadConfig(configPath()); } catch (e) { return [{ ok: false, what: 'config is valid', fix: (e as Error).message }]; }
+  out.push({ ok: true, what: `config at ${configPath()}` });
+  out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
+  const secrets = join(home(), 'secrets.env'), names = secretNames(secrets);
+  for (const f of [secrets, join(home(), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });
+  const roles = Object.values(c.principals).flatMap((p) => p.roles).map((r) => c.roles[r]);
+  const used = new Set(roles.flatMap((r) => Object.keys(r.services ?? {})));
+  const needed = [...new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv)), ...[...used].map((s) => c.services[s].auth?.secretEnv)].filter((n) => n !== undefined);
+  for (const n of new Set(needed)) out.push({ ok: names.has(n), what: `${n} is set`, fix: `Add ${n}=... to ${secrets}, with no quotes.` });
+  const base = `contagents-base:${baseFingerprint()}`;
+  const haveBase = !!(await quiet(['image', 'inspect', '-f', 'ok', base]));
+  for (const [n, f] of Object.entries(c.folders)) {
+    if (!haveBase) { out.push({ ok: true, what: `folder ${n} (container check waits for the first serve)` }); continue; }
+    const expected = readdirSync(f.path).length;
+    const seen = await docker(['run', '--rm', '--network', 'none', '--user', `${process.getuid!()}:${process.getgid!()}`, '--mount', `type=bind,src=${f.path},dst=/x,readonly`, '--entrypoint', 'sh', base, '-c', 'ls -A /x | wc -l']).catch(() => '');
+    out.push({ ok: seen !== '' && (Number(seen) > 0) === expected > 0, what: `containers can see folder ${n}`, fix: `Docker cannot see ${f.path}. Colima and Docker Desktop share your home folder, so move it there.` });
+  }
+  return out;
+}
+
+export function report(checks: Check[]): boolean {
+  for (const c of checks) console.log(c.ok ? `✓ ${c.what}` : `✗ ${c.what}\n    ${c.fix}`);
+  return checks.every((c) => c.ok);
+}

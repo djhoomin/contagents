@@ -75,7 +75,7 @@ before(async () => {
   writeFileSync(join(root, 'ro/a.txt'), 'readable');
   writeFileSync(join(root, 'conf/secrets.env'), 'MODEL_KEY=real-model-key\nSVC_KEY=real-service-key\n');
   await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
-  const host = `http://host.docker.internal:${(fake.address() as AddressInfo).port}`;
+  const host = `http://${process.env.TEST_HOST ?? 'host.docker.internal'}:${(fake.address() as AddressInfo).port}`;
   config = {
     instance: 'test', port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
     models: { planner: { provider: 'fake', model: 'small' }, agent: { provider: 'fake', model: 'big' } },
@@ -84,7 +84,7 @@ before(async () => {
     folders: Object.fromEntries(['ro', 'rw', 'hidden'].map((n) => [n, { path: join(root, n), description: n }])),
     services: { svc: { description: 's', baseUrl: `${host}/svc`, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } } },
     roles: { r: { tools: ['read', 'bash'], packages: ['jq', 'tree'], folders: { ro: 'ro', rw: 'rw' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } } },
-    principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] } },
+    principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] }, other: { tokenSha256: hashToken('tok2'), roles: ['r'] } },
   };
   save();
   app = await startServer(file);
@@ -239,6 +239,31 @@ test('an escalation cannot reach new data, repeat a change or happen twice', asy
   assert.deepEqual([r.code, r.planners, r.agents], [409, 2, 2], JSON.stringify(r));
 });
 
+test('runs stream events, are stored, and are visible only to their caller', async () => {
+  plan = P({ services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } });
+  calls = [bash('echo hello'), { name: 'service_request', args: { service: 'svc', method: 'POST', path: '/ok' } }];
+  const get = (path: string, token = 'tok') => fetch(`http://127.0.0.1:18787/v1/runs${path}`, { headers: { authorization: `Bearer ${token}` } });
+  const r = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: 'Bearer tok', accept: 'application/x-ndjson' }, body: JSON.stringify({ query: 'watch' }) });
+  const lines = (await r.text()).trim().split('\n').map((l) => JSON.parse(l));
+  const types = lines.map((l) => l.type);
+  let from = -1;
+  for (const t of ['accepted', 'planning', 'model_call', 'planned', 'image_ready', 'agent_started', 'tool_started', 'tool_done', 'text', 'broker', 'result']) {
+    from = types.indexOf(t, from + 1);
+    assert.ok(from >= 0, `${t} is missing or out of order in ${types}`);
+  }
+  assert.equal(lines.at(-1).code, 200);
+  const id = lines[0].run_id;
+  const saved: any = await (await get(`/${id}`)).json();
+  assert.deepEqual([saved.status, saved.query, saved.result.answer], ['ok', 'watch', lines.at(-1).answer]);
+  assert.ok(saved.events.some((e: any) => e.type === 'tool_started' && e.args === 'echo hello'));
+  assert.ok(saved.events.some((e: any) => e.type === 'broker' && e.status === 403 && e.method === 'POST'));
+  assert.ok(!saved.events.some((e: any) => e.type === 'text'));
+  assert.ok(((await (await get('')).json()) as any).runs.some((x: any) => x.id === id));
+  assert.equal((await get(`/${id}`, 'tok2')).status, 404);
+  assert.deepEqual(((await (await get('', 'tok2')).json()) as any).runs, []);
+  assert.equal((await get(`/${id}`, 'bad')).status, 401);
+});
+
 test('revoking a grant denies the next run even with a cached image', async () => {
   plan = P({ packages: ['jq'] });
   calls = [];
@@ -261,6 +286,15 @@ test('the concurrency cap and a disconnect are handled cleanly', async () => {
   assert.deepEqual(await Promise.all(runs), ['aborted', 'aborted']);
   await eventually(() => leftovers() === '', 'containers or networks were left behind');
   hang = false;
+});
+
+test('a second server is refused and leaves the first one working', async () => {
+  const broker = dk('inspect', '-f', '{{.Id}}', `${PREFIX}-broker`);
+  await assert.rejects(startServer(file), /Port 18787 is already in use/);
+  assert.equal(dk('inspect', '-f', '{{.Id}}', `${PREFIX}-broker`), broker);
+  plan = P();
+  calls = [bash('echo still here')];
+  assert.match((await run()).answer, /still here/);
 });
 
 test('a timeout removes everything', { timeout: 120_000 }, async () => {

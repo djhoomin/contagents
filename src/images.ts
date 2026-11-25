@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db, ImageRow } from './db.ts';
 import { docker, quiet } from './docker.ts';
+import type { Emit } from './events.ts';
 import type { Config, Package } from './policy.ts';
 
 export const ROOT = join(import.meta.dirname, '..');
@@ -50,7 +51,7 @@ export class Images {
   }
 
   // Holds the image against eviction until release() is called.
-  async acquire(packages: string[], catalogue: Record<string, Package>): Promise<{ ref: string; cache: Cache; release: () => void }> {
+  async acquire(packages: string[], catalogue: Record<string, Package>, emit: Emit = () => {}): Promise<{ ref: string; cache: Cache; release: () => void }> {
     if (!packages.length) return { ref: this.baseTag, cache: 'base', release: () => {} };
     const fp = fingerprint(this.base, packages, catalogue);
     this.inUse.set(fp, (this.inUse.get(fp) ?? 0) + 1);
@@ -61,7 +62,7 @@ export class Images {
     try {
       let job = this.pending.get(fp);
       if (!job) {
-        job = this.resolve(fp, packages, catalogue).finally(() => this.pending.delete(fp));
+        job = this.resolve(fp, packages, catalogue, emit).finally(() => this.pending.delete(fp));
         this.pending.set(fp, job);
       }
       const got = await job;
@@ -71,16 +72,18 @@ export class Images {
     } catch (e) { release(); throw e; }
   }
 
-  private async resolve(fp: string, packages: string[], catalogue: Record<string, Package>): Promise<{ ref: string; cache: Cache }> {
+  private async resolve(fp: string, packages: string[], catalogue: Record<string, Package>, emit: Emit): Promise<{ ref: string; cache: Cache }> {
     const row = this.db.prepare('SELECT * FROM images WHERE fingerprint = ?').get(fp) as ImageRow | undefined;
     if (row) {
       if (await quiet(['image', 'inspect', '-f', 'ok', row.ref])) return { ref: row.ref, cache: 'hot' };
+      emit({ type: 'image', stage: 'pulling', packages });
       try {
         await docker(['pull', '-q', row.ref], { timeout: 600_000 }); // the digest in ref is verified by Docker
         this.db.prepare('UPDATE images SET hot = 1 WHERE fingerprint = ?').run(fp);
         return { ref: row.ref, cache: 'cold' };
       } catch (e) { console.error(`cold copy of ${fp} is unavailable, rebuilding: ${(e as Error).message}`); }
     }
+    emit({ type: 'image', stage: 'building', packages });
     const tag = `${this.repo}:${fp}`;
     await docker(['build', '-q', '--provenance=false', '-t', tag, '-'], { timeout: 900_000, input: dockerfile(this.baseTag, packages, catalogue) });
     await docker(['push', '-q', tag], { timeout: 600_000 });

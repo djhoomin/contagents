@@ -1,33 +1,48 @@
 #!/usr/bin/env node
-import { randomBytes } from 'node:crypto';
-import { request } from 'node:http';
-import { hashToken } from './policy.ts';
-import { startServer } from './server.ts';
+import { configPath } from './home.ts';
 
-const [cmd, arg] = process.argv.slice(2);
-if (cmd === 'serve') {
-  const s = await startServer(arg ?? 'config.json').catch((e: Error) => { console.error(e.message); process.exit(1); });
-  console.log(`contagents is listening on http://127.0.0.1:${s.port}`);
-  let stopping = false;
-  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { if (!stopping) { stopping = true; void s.stop().then(() => process.exit(0)); } });
-} else if (cmd === 'token') {
-  const token = randomBytes(32).toString('base64url');
-  console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
-} else if (cmd === 'run' && arg) {
-  // node:http has no response timeout, and fetch gives up after five minutes.
-  const req = request(process.env.CONTAGENTS_URL ?? 'http://127.0.0.1:8787/v1/runs', {
-    method: 'POST', headers: { authorization: `Bearer ${process.env.CONTAGENTS_TOKEN ?? ''}`, 'content-type': 'application/json' },
-  }, async (res) => {
-    let text = '';
-    for await (const c of res.setEncoding('utf8')) text += c;
-    const { answer, ...rest } = JSON.parse(text);
-    if (answer !== undefined) console.log(answer);
-    console.error(JSON.stringify(rest, null, 2));
-    process.exitCode = res.statusCode === 200 ? 0 : 1;
-  });
-  req.on('error', (e) => { console.error(e.message); process.exitCode = 1; });
-  req.end(JSON.stringify({ query: arg }));
-} else {
-  console.error('usage: contagents serve [config.json] | run "<query>" | token');
-  process.exitCode = 2;
+const USAGE = `usage:
+  contagents setup              create or repair the configuration
+  contagents doctor             check this machine and the configuration
+  contagents serve [config]     start the server
+  contagents run "<query>"      ask for something (--json for the full result)
+  contagents runs               list your recent runs
+  contagents show <run-id>      show what a run did (--json for everything)
+  contagents token              make a token for another caller`;
+
+const args = process.argv.slice(2).filter((a) => a !== '--json');
+const json = process.argv.includes('--json');
+const [cmd, arg] = args;
+
+try {
+  // Loaded on demand, so a client command does not start the database or print its warnings.
+  if (cmd === 'serve') {
+    const { startServer } = await import('./server.ts');
+    const s = await startServer(arg ?? configPath(), console.log);
+    console.log(`Ready on http://127.0.0.1:${s.port}. Press Ctrl-C to stop.`);
+    let stopping = false;
+    for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => {
+      if (stopping) return;
+      stopping = true;
+      console.log('Stopping.');
+      void s.stop().then(() => process.exit(0));
+    });
+  } else if (cmd === 'setup') process.exitCode = (await (await import('./setup.ts')).setup()) ? 0 : 1;
+  else if (cmd === 'doctor') {
+    const { checkConfig, checkDocker, report } = await import('./doctor.ts');
+    const machine = report(await checkDocker());
+    process.exitCode = machine && report(await checkConfig()) ? 0 : 1;
+  } else if (cmd === 'token') {
+    const { randomBytes } = await import('node:crypto');
+    const { hashToken } = await import('./policy.ts');
+    const token = randomBytes(32).toString('base64url');
+    console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
+  } else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json);
+  else if (cmd === 'runs') await (await import('./client.ts')).runs();
+  else if (cmd === 'show' && arg) await (await import('./client.ts')).show(arg, json);
+  else if (cmd === 'help' || cmd === '--help' || cmd === '-h') console.log(USAGE);
+  else { console.error(USAGE); process.exitCode = 2; }
+} catch (e) {
+  console.error((e as Error).message);
+  process.exitCode = 1;
 }

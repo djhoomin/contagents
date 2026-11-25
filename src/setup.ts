@@ -1,0 +1,93 @@
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { Writable } from 'node:stream';
+import { checkConfig, checkDocker, report } from './doctor.ts';
+import { configPath, home, secretNames } from './home.ts';
+import { ROOT } from './images.ts';
+import { hashToken, loadConfig } from './policy.ts';
+
+async function ask(question: string, fallback = '', secret = false): Promise<string> {
+  if (!process.stdin.isTTY) return fallback;
+  let muted = false;
+  const output = new Writable({ write(chunk, _enc, done) { if (!muted) process.stdout.write(chunk); done(); } });
+  const rl = createInterface({ input: process.stdin, output, terminal: true });
+  rl.on('SIGINT', () => { console.log('\nSetup stopped. Run it again to continue.'); process.exit(130); });
+  try {
+    const pending = rl.question(`${question}${fallback && !secret ? ` [${fallback}]` : ''} `);
+    muted = secret;
+    const answer = (await pending).trim();
+    if (secret) process.stdout.write('\n');
+    return answer || fallback;
+  } finally { rl.close(); }
+}
+// A container cannot use the host's own localhost.
+export const forContainer = (url: string) => url.replace(/^(https?:\/\/)(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/, '$1host.docker.internal');
+
+// Replaces the file in one step, so a running server never reads half of it.
+function save(file: string, text: string) {
+  writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
+  renameSync(`${file}.tmp`, file);
+}
+
+// Safe to run again. It fills in what is missing and never replaces a config or a key.
+export async function setup(): Promise<boolean> {
+  console.log('Checking this machine.');
+  if (!report(await checkDocker())) { console.log('\nFix the items above, then run setup again.'); return false; }
+  mkdirSync(home(), { recursive: true, mode: 0o700 });
+
+  if (!existsSync(configPath())) {
+    console.log(`\nCreating ${home()}.`);
+    const c = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
+    if ((await ask('Which models do you want, claude or local?', 'claude')).toLowerCase().startsWith('l')) {
+      const url = await ask('What is the base URL of the OpenAI-compatible server?', 'http://localhost:8000/v1');
+      const model = await ask('What is the model name?', 'qwen');
+      c.providers.local.upstream = forContainer(url);
+      c.models = { planner: { provider: 'local', model }, agent: { provider: 'local', model } };
+    }
+    const folder = resolve((await ask('Which folder may agents read?', join(homedir(), 'contagents-data'))).replace(/^~(?=\/|$)/, homedir()));
+    mkdirSync(folder, { recursive: true });
+    c.folders.data = { path: realpathSync(folder), description: 'Documents and data' };
+    c.principals.me.roles = ['analyst']; // the GitHub role in the example needs editing first
+    writeFileSync(`${configPath()}.new`, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+    loadConfig(`${configPath()}.new`); // a bad answer stops here, before anything is kept
+    renameSync(`${configPath()}.new`, configPath());
+  } else console.log(`\nKeeping the config at ${configPath()}.`);
+
+  const c = loadConfig(configPath());
+  const secrets = join(home(), 'secrets.env');
+  for (const key of new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv))) {
+    if (!key || secretNames(secrets).has(key)) continue;
+    const value = await ask(`Paste ${key}. It is not shown.`, process.env[key] ?? '', true);
+    if (!value) { console.log(`${key} is still missing. Add it to ${secrets}.`); continue; }
+    if (/\s/.test(value)) throw new Error(`${key} must not contain spaces`);
+    const old = existsSync(secrets) ? readFileSync(secrets, 'utf8') : '';
+    appendFileSync(secrets, `${old && !old.endsWith('\n') ? '\n' : ''}${key}=${value}\n`, { mode: 0o600 });
+  }
+  if (existsSync(secrets)) chmodSync(secrets, 0o600);
+
+  const tokenFile = join(home(), 'token');
+  const saved = existsSync(tokenFile) ? hashToken(readFileSync(tokenFile, 'utf8').trim()) : '';
+  if (!Object.values(c.principals).some((p) => p.tokenSha256 === saved)) {
+    const names = Object.keys(c.principals);
+    const name = names.length === 1 ? names[0] : await ask(`Which principal is this machine (${names.join(', ')})?`, names[0]);
+    if (!Object.hasOwn(c.principals, name)) throw new Error(`there is no principal "${name}"`);
+    const old = c.principals[name].tokenSha256;
+    const fresh = /^0+$/.test(old);
+    if (fresh || (await ask(`Principal ${name} already has a token. Replace it? The old one stops working.`, 'no')).toLowerCase().startsWith('y')) {
+      const token = randomBytes(32).toString('base64url');
+      const raw = JSON.parse(readFileSync(configPath(), 'utf8'));
+      raw.principals[name].tokenSha256 = hashToken(token);
+      save(tokenFile, token + '\n');
+      save(configPath(), JSON.stringify(raw, null, 2) + '\n');
+      console.log(`Saved a new token for ${name} in ${tokenFile}.`);
+    }
+  }
+
+  console.log('\nChecking the setup.');
+  const ok = report(await checkConfig());
+  console.log(ok ? '\nReady. Run "contagents serve", then "contagents run \\"your question\\"" in another terminal.' : '\nFix the items above, then run "contagents doctor".');
+  return ok;
+}
