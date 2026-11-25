@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { safePath, under, type ServiceRule } from './token.ts';
 
@@ -74,7 +75,9 @@ export function loadConfig(file: string): Config {
   // A symlink or a writable parent could redirect a mount, so both are refused.
   const seen: [string, string][] = [['the config folder', realpathSync(dirname(resolve(file)))]];
   for (const [n, f] of Object.entries(c.folders)) {
+    if (typeof f.path === 'string') f.path = f.path.replace(/^~(?=\/)/, homedir());
     must(typeof f.path === 'string' && isAbsolute(f.path) && !/[,"\n]/.test(f.path), `folder ${n} needs an absolute path with no comma or quote`);
+    must(existsSync(f.path), `folder ${n} does not exist at ${f.path}. Create it or change its path`);
     must(realpathSync(f.path) === f.path && statSync(f.path).isDirectory(), `folder ${n} must be a real directory with no symlinks in its path`);
     for (const [other, p] of seen) must(!under(f.path, p) && !under(p, f.path), `folder ${n} overlaps ${other}`);
     seen.push([n, f.path]);

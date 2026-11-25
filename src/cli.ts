@@ -6,7 +6,7 @@ import { startServer } from './server.ts';
 
 const [cmd, arg] = process.argv.slice(2);
 if (cmd === 'serve') {
-  const s = await startServer(arg ?? 'config.json');
+  const s = await startServer(arg ?? 'config.json').catch((e: Error) => { console.error(e.message); process.exit(1); });
   console.log(`contagents is listening on http://127.0.0.1:${s.port}`);
   let stopping = false;
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { if (!stopping) { stopping = true; void s.stop().then(() => process.exit(0)); } });

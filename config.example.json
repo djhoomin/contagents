@@ -14,10 +14,11 @@
   },
   "packages": {
     "pandas": { "manager": "pip", "spec": "pandas==2.3.3", "description": "Python data analysis" },
-    "jq": { "manager": "apt", "spec": "jq", "description": "Command line JSON processor" }
+    "jq": { "manager": "apt", "spec": "jq", "description": "Command line JSON processor" },
+    "poppler": { "manager": "apt", "spec": "poppler-utils", "description": "Reads PDF files, with pdftotext and pdfinfo" }
   },
   "folders": {
-    "reports": { "path": "/Users/you/contagents-data/reports", "description": "Monthly CSV reports" }
+    "reports": { "path": "~/contagents-data/reports", "description": "Reports and documents" }
   },
   "services": {
     "github": {
@@ -30,7 +31,7 @@
   "roles": {
     "analyst": {
       "tools": ["read", "grep", "find", "ls", "bash"],
-      "packages": ["pandas", "jq"],
+      "packages": ["pandas", "jq", "poppler"],
       "folders": { "reports": "ro" }
     },
     "triager": {

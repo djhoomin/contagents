@@ -12,15 +12,38 @@ Contagents takes a query and a credential, works out the least access the job ne
 
 You need Node 24 or newer and Docker 28 or newer. On macOS with Colima, every granted folder and this project must be inside your home folder.
 
-```sh
-mkdir -p ~/contagents-conf && cp config.example.json ~/contagents-conf/config.json
-printf 'ANTHROPIC_API_KEY=...\nGITHUB_TOKEN=...\n' > ~/contagents-conf/secrets.env && chmod 600 ~/contagents-conf/secrets.env
-node src/cli.ts token     # put the hash in config.json and keep the token
-node src/cli.ts serve ~/contagents-conf/config.json
-CONTAGENTS_TOKEN=... node src/cli.ts run "Summarise the March report"
-```
+1. Create the config folder, and the example data folder that `config.example.json` grants.
 
-Edit the folder paths in `config.json` first. Folders must be real directories that do not overlap each other or the folder holding `config.json`. The config and `secrets.env` sit together, and `state/` is created beside them.
+   ```sh
+   mkdir -p ~/contagents-conf ~/contagents-data/reports
+   cp config.example.json ~/contagents-conf/config.json
+   ```
+
+2. Create `~/contagents-conf/secrets.env`, run `chmod 600` on it, and put your keys in it. Values must not be quoted. `GITHUB_TOKEN` is needed only if you use the `github` service.
+
+   ```
+   ANTHROPIC_API_KEY=...
+   GITHUB_TOKEN=...
+   ```
+
+3. Run `node src/cli.ts token`. Keep the token, and put the hash in `config.json` as the `tokenSha256` of principal `dj`.
+
+4. Check the rest of `config.json`. Every folder path must exist and may start with `~/`. Folders must be real directories that do not overlap each other or the folder holding `config.json`. To use GitHub, replace `your-org/your-repo` in role `triager`. Otherwise remove `triager` from the principal's roles.
+
+5. Put a file in `~/contagents-data/reports`, then start the server. The first start builds the base image and takes a few minutes.
+
+   ```sh
+   node src/cli.ts serve ~/contagents-conf/config.json
+   ```
+
+6. Send a request from another terminal.
+
+   ```sh
+   export CONTAGENTS_TOKEN=the-token-from-step-3
+   node src/cli.ts run "Which files are in the reports folder, and what do they contain?"
+   ```
+
+The server creates `state/` beside the config.
 
 Role, principal, folder and package changes apply to the next request. Provider, service, model, secret and limit changes need a restart. To use a local OpenAI-compatible server, point `models` at the `local` provider.
 
