@@ -14,7 +14,7 @@ function call(method: string, path: string, body?: object): Promise<{ code: numb
     const url = apiUrl();
     const req = request(url + path, { method, headers: { authorization: `Bearer ${readToken()}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
       (res) => ok({ code: res.statusCode!, res }));
-    req.on('error', (e: NodeJS.ErrnoException) => bad(e.code === 'ECONNREFUSED' ? new Error(`Nothing is listening at ${url}. Start it with "contagents serve".`) : e));
+    req.on('error', (e: NodeJS.ErrnoException) => bad(e.code === 'ECONNREFUSED' ? new Error(`Nothing is listening at ${url}. Start it with "contagents service install" or "contagents serve".`) : e));
     req.end(body && JSON.stringify(body));
   });
 }

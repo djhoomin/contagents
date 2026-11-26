@@ -14,8 +14,8 @@ You need Node 24 or newer and Docker 28 or newer, on macOS or Linux. On macOS, k
 
 ```sh
 ./install.sh
-contagents serve
-contagents run "What is in my data folder?"    # in another terminal
+contagents service install
+contagents run "What is in my data folder?"
 ```
 
 `install.sh` links `contagents` into `~/.local/bin` and runs `contagents setup`. Setup checks the machine, asks for a model, a key and a folder, and makes a token. It writes to `~/.contagents`, or to `CONTAGENTS_HOME` if that is set. You can run it again at any time, and it never replaces a config or a key. `contagents doctor` repeats the checks.
@@ -23,6 +23,12 @@ contagents run "What is in my data folder?"    # in another terminal
 To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and put `GITHUB_TOKEN=...` in `secrets.env` with no quotes.
 
 Role, principal, folder and package changes apply to the next request. Provider, service, model, secret and limit changes need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
+
+## Running in the background
+
+`contagents service install` starts the server now and at every login, with launchd on macOS or a systemd user unit on Linux. It waits for Docker and restarts after a crash. Run it again after a `git pull` or a Node change to restart with the new version. `contagents service status`, `logs` and `uninstall` do what they say. To run in a terminal instead, use `contagents serve`.
+
+On Linux, run `sudo loginctl enable-linger $USER` if the server should start at boot without a login.
 
 ## Watching runs
 

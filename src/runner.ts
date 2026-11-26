@@ -36,7 +36,7 @@ export class Runner {
     writeFileSync(join(brokerDir, 'broker.json'), JSON.stringify({ providers: c.providers, services: c.services }));
     await docker(['build', '-q', '-t', 'contagents-broker', '-f', join(ROOT, 'broker/Dockerfile'), ROOT], { timeout: 600_000 });
     if (!(await quiet(['network', 'inspect', `${this.prefix}-egress`]))) await docker(['network', 'create', `${this.prefix}-egress`]);
-    await docker(['run', '-d', '--name', this.broker, '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
+    await docker(['run', '-d', '--name', this.broker, '--restart', 'unless-stopped', '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
       '--user', `${process.getuid!()}:${process.getgid!()}`, '--log-driver', 'json-file', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3', '--memory', '512m', '--pids-limit', '128', '--mount', `type=bind,src=${brokerDir},dst=/config,readonly`,
       ...(secretsFile ? ['--env-file', secretsFile] : []), '-e', 'CTA_HMAC', 'contagents-broker'], { env: { CTA_HMAC: this.secret } });
     for (let i = 0; !(await quiet(['logs', this.broker])).includes('broker ready'); i++) {

@@ -37,6 +37,7 @@ export async function setup(): Promise<boolean> {
   console.log('Checking this machine.');
   if (!report(await checkDocker())) { console.log('\nFix the items above, then run setup again.'); return false; }
   mkdirSync(home(), { recursive: true, mode: 0o700 });
+  chmodSync(home(), 0o700); // an existing folder keeps its mode otherwise, and the history is inside
 
   if (!existsSync(configPath())) {
     console.log(`\nCreating ${home()}.`);
@@ -88,6 +89,6 @@ export async function setup(): Promise<boolean> {
 
   console.log('\nChecking the setup.');
   const ok = report(await checkConfig());
-  console.log(ok ? '\nReady. Run "contagents serve", then "contagents run \\"your question\\"" in another terminal.' : '\nFix the items above, then run "contagents doctor".');
+  console.log(ok ? '\nReady. Run "contagents service install" to start the server, then "contagents run \\"your question\\"".' : '\nFix the items above, then run "contagents doctor".');
   return ok;
 }

@@ -5,6 +5,7 @@ const USAGE = `usage:
   contagents setup              create or repair the configuration
   contagents doctor             check this machine and the configuration
   contagents serve [config]     start the server
+  contagents service <action>   run in the background (install, uninstall, status, logs)
   contagents run "<query>"      ask for something (--json for the full result)
   contagents runs               list your recent runs
   contagents show <run-id>      show what a run did (--json for everything)
@@ -17,6 +18,20 @@ const [cmd, arg] = args;
 try {
   // Loaded on demand, so a client command does not start the database or print its warnings.
   if (cmd === 'serve') {
+    if (process.env.CONTAGENTS_SERVICE) {
+      const { existsSync, statSync, truncateSync } = await import('node:fs');
+      const { logFile } = await import('./service.ts');
+      if (process.platform === 'darwin' && existsSync(logFile()) && statSync(logFile()).size > 10 << 20) truncateSync(logFile());
+      const { docker } = await import('./docker.ts');
+      // At login the service can start long before Docker does.
+      for (let last = ''; ;) {
+        const reason = await docker(['version', '-f', '{{.Server.Version}}'], { timeout: 20_000 }).then(() => '', (e: Error) => e.message.trim());
+        if (!reason) break;
+        if (reason !== last) console.log(`Waiting for Docker. ${reason}${/permission denied/i.test(reason) && process.platform === 'linux' ? '\nThe login session may be older than your docker group membership. Restart the computer to refresh it.' : ''}`);
+        last = reason;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
     const { startServer } = await import('./server.ts');
     const s = await startServer(arg ?? configPath(), console.log);
     console.log(`Ready on http://127.0.0.1:${s.port}. Press Ctrl-C to stop.`);
@@ -32,6 +47,10 @@ try {
     const { checkConfig, checkDocker, report } = await import('./doctor.ts');
     const machine = report(await checkDocker());
     process.exitCode = machine && report(await checkConfig()) ? 0 : 1;
+  } else if (cmd === 'service' && ['install', 'uninstall', 'status', 'logs'].includes(arg)) {
+    const service = await import('./service.ts');
+    const ok = await service[arg as 'install' | 'uninstall' | 'status' | 'logs']();
+    if (ok === false) process.exitCode = 1;
   } else if (cmd === 'token') {
     const { randomBytes } = await import('node:crypto');
     const { hashToken } = await import('./policy.ts');

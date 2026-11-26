@@ -340,6 +340,16 @@ test('startup removes unreachable and unused images and keeps the rest', { timeo
   assert.deepEqual([r.code, r.cache], [200, 'cold'], JSON.stringify(r));
 });
 
+test('the broker returns with the same key after it is killed', async () => {
+  const pid = dk('inspect', '-f', '{{.State.Pid}}', `${PREFIX}-broker`);
+  dk('exec', `${PREFIX}-broker`, 'node', '-e', 'process.kill(1, "SIGTERM"); process.kill(7, "SIGKILL")');
+  await eventually(() => { const p = tryDk('inspect', '-f', '{{.State.Pid}}', `${PREFIX}-broker`); return p !== '0' && p !== pid; }, 'the broker did not restart');
+  await eventually(() => (tryDk('logs', `${PREFIX}-broker`).match(/broker ready/g) ?? []).length >= 2, 'the broker is not ready');
+  plan = P();
+  calls = [bash('echo back again')];
+  assert.match((await run()).answer, /back again/);
+});
+
 test('a timeout removes everything', { timeout: 120_000 }, async () => {
   hang = true;
   app.runner.config.runTimeoutMs = 8_000;

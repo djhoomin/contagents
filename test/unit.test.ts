@@ -7,6 +7,7 @@ import { allowedService, badModelRequest } from '../broker/check.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { openDb, prune } from '../src/db.ts';
 import { fromPi } from '../src/events.ts';
+import { plist, unit } from '../src/service.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
@@ -181,4 +182,11 @@ test('old runs are removed with their events and their text', () => {
   const disk = readdirSync(dir).map((f) => readFileSync(join(dir, f), 'latin1')).join('');
   assert.ok(disk.includes('secret-new') && !disk.includes('secret-old'));
   db.close();
+});
+
+test('service files escape unusual paths', () => {
+  const p = plist('l', ['/a & <b>'], { PATH: '/x&y' }, '/log');
+  assert.ok(p.includes('<string>/a &amp; &lt;b&gt;</string>') && p.includes('<string>/x&amp;y</string>'));
+  const u = unit(['/a b/$n"%'], { PATH: '/x "y"%' });
+  assert.ok(u.includes('ExecStart="/a b/$$n\\"%%"') && u.includes('Environment="PATH=/x \\"y\\"%%"'));
 });
