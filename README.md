@@ -62,6 +62,10 @@ Everything stays in `state/contagents.db` on this machine. It holds queries, ans
 
 Runs and their events are deleted after `retentionDays`, which is 90 unless you change it in `config.json`. Set it to 0 to keep everything. Cleanup happens when the server starts and once a day.
 
+### Dashboard
+
+Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick.
+
 ### Exporting traces
 
 To send each run as an OpenTelemetry trace to Jaeger, Phoenix, Langfuse or another OTLP backend, add a `telemetry` block to the config and restart the server.

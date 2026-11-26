@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -378,6 +378,16 @@ test('each run is exported as one trace without private content', async () => {
   const spans = mine().resourceSpans[0].scopeSpans[0].spans;
   assert.ok(spans.some((s: any) => s.name === 'execute_tool bash') && spans.some((s: any) => s.name.startsWith('chat ')));
   assert.ok(!/PRIVATE/.test(JSON.stringify(traces)));
+});
+
+test('the dashboard is served locally with strict headers and other host names are refused', async () => {
+  const page = await fetch('http://127.0.0.1:18787/');
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+  assert.match(await page.text(), /<title>Contagents<\/title>/);
+  assert.equal((await fetch('http://localhost:18787/app.js')).status, 200);
+  const rebound = await new Promise<number>((ok) => request('http://127.0.0.1:18787/v1/runs', { headers: { host: 'evil.example:18787', authorization: 'Bearer tok' } }, (r) => ok(r.statusCode!)).end());
+  assert.equal(rebound, 421);
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

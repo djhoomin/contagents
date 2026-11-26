@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contagents</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Contagents</h1>
+    <button id="signout" type="button" hidden>Sign out</button>
+  </header>
+
+  <main>
+    <form id="signin" hidden>
+      <label for="token">Token</label>
+      <p class="hint">Paste the token from <code>~/.contagents/token</code>. It is kept only in this tab.</p>
+      <input id="token" type="password" autocomplete="off" required>
+      <button type="submit">Sign in</button>
+      <p id="signin-error" class="error" role="alert"></p>
+    </form>
+
+    <div id="app" hidden>
+      <form id="ask">
+        <label for="query">Ask</label>
+        <textarea id="query" rows="3" required placeholder="Which files are in the reports folder?"></textarea>
+        <button type="submit">Run</button>
+      </form>
+
+      <section id="detail" aria-live="polite" hidden></section>
+
+      <section>
+        <h2>Recent runs</h2>
+        <table>
+          <thead><tr><th>When</th><th>Status</th><th class="num">Time</th><th class="num">Cost</th><th>Image</th><th>Query</th></tr></thead>
+          <tbody id="runs"></tbody>
+        </table>
+        <p id="empty" class="hint" hidden>There are no runs yet.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

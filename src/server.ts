@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
-import { Images } from './images.ts';
+import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
 import { Denied, NeedsAccess, additions, authenticate, dataFlow, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
 import { Runner } from './runner.ts';
@@ -12,6 +12,9 @@ import { exporter } from './telemetry.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
+const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 
 export async function startServer(configFile: string, log: (line: string) => void = () => {}) {
   const boot = loadConfig(configFile);
@@ -139,6 +142,13 @@ export async function startServer(configFile: string, log: (line: string) => voi
       res.end(JSON.stringify(body));
     };
     try {
+      // A page on another site could point its own name at 127.0.0.1, so only local host names are served.
+      if (!new RegExp(`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${boot.port}$`).test(req.headers.host ?? '')) return send(421, { error: 'use 127.0.0.1 or localhost' });
+      const page = req.method === 'GET' && PAGES[req.url ?? ''];
+      if (page) {
+        res.writeHead(200, { 'content-type': `${page[1]}; charset=utf-8`, ...PAGE_HEADERS });
+        return res.end(readFileSync(join(ROOT, 'web', page[0])));
+      }
       if (!ready) return send(503, { error: 'the server is still starting' });
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
