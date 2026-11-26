@@ -37,6 +37,10 @@ const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
 // Every name is also an object key, so lookups must ignore inherited properties.
 const has = (o: object, k: string) => Object.hasOwn(o, k);
+// A folder key is a folder name, optionally narrowed to a subfolder such as "reports/2024". Segments start with a letter or digit, so ".." cannot appear.
+const FOLDER_KEY = /^[a-z0-9][a-z0-9_-]{0,40}(\/[A-Za-z0-9][A-Za-z0-9 ._-]{0,100}){0,8}$/;
+export const folderOf = (key: string) => key.split('/')[0];
+export const covers = (outer: string, key: string) => key === outer || key.startsWith(`${outer}/`);
 
 function must(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(`config: ${message}`);
@@ -101,7 +105,7 @@ export function loadConfig(file: string): Config {
     must(g, `role ${n} is malformed`);
     for (const t of g.tools) must(TOOLS.includes(t), `role ${n} names unknown tool ${t}`);
     for (const p of g.packages) must(has(c.packages, p), `role ${n} names unknown package ${p}`);
-    for (const f of Object.keys(g.folders)) must(has(c.folders, f), `role ${n} names unknown folder ${f}`);
+    for (const f of Object.keys(g.folders)) must(has(c.folders, folderOf(f)), `role ${n} names unknown folder ${f}`);
     for (const s of Object.keys(g.services)) must(has(c.services, s), `role ${n} names unknown service ${s}`);
   }
   for (const [n, p] of Object.entries(c.principals)) {
@@ -135,7 +139,7 @@ export function normalise(v: any): Grants | null {
   if (!isObject(v) || !keysAre(v, ['tools', 'packages', 'folders', 'services'])) return null;
   const { tools = [], packages = [], folders = {}, services = {} } = v;
   if (!strings(tools) || !strings(packages) || !isObject(folders) || !isObject(services)) return null;
-  if (!Object.values(folders).every((m) => m === 'ro' || m === 'rw')) return null;
+  if (!Object.entries(folders).every(([k, m]) => FOLDER_KEY.test(k) && (m === 'ro' || m === 'rw'))) return null;
   if (!Object.values(services).every((rs) => Array.isArray(rs) && rs.length > 0 && rs.every(validRule))) return null;
   return { tools: [...new Set(tools)], packages: [...new Set(packages)].sort(), folders, services };
 }
@@ -144,8 +148,10 @@ export function normalise(v: any): Grants | null {
 export function authorize(plan: Plan, g: Grants): void {
   for (const t of plan.tools) if (!g.tools.includes(t)) throw new Denied(`tool "${t}" is not granted`);
   for (const p of plan.packages) if (!g.packages.includes(p)) throw new Denied(`package "${p}" is not granted`);
-  for (const [f, mode] of Object.entries(plan.folders))
-    if (!has(g.folders, f) || (mode === 'rw' && g.folders[f] !== 'rw')) throw new Denied(`folder "${f}" is not granted as ${mode}`);
+  for (const [f, mode] of Object.entries(plan.folders)) {
+    if (!Object.entries(g.folders).some(([k, m]) => covers(k, f) && (mode === 'ro' || m === 'rw'))) throw new Denied(`folder "${f}" is not granted as ${mode}`);
+    if (Object.keys(plan.folders).some((o) => o !== f && covers(o, f))) throw new Denied(`folder "${f}" overlaps another folder in the plan`);
+  }
   for (const [s, rules] of Object.entries(plan.services)) for (const r of rules) for (const m of r.methods)
     if (!has(g.services, s) || !g.services[s].some((x) => x.methods.includes(m) && under(r.pathPrefix, x.pathPrefix)))
       throw new Denied(`service "${s}" ${m} ${r.pathPrefix} is not granted`);
@@ -159,7 +165,7 @@ export const canEscalate = (first: Plan) =>
 // Folders are private and services external unless the config says otherwise. Returns the risky parts as a plan, or null.
 // shortcut: a GET can still carry data out in its URL, so block query strings for these runs if that matters.
 export function dataFlow(plan: Plan, c: Config): Plan | null {
-  const folders = Object.fromEntries(Object.entries(plan.folders).filter(([f]) => c.folders[f]?.private !== false));
+  const folders = Object.fromEntries(Object.entries(plan.folders).filter(([f]) => c.folders[folderOf(f)]?.private !== false));
   const services = Object.fromEntries(Object.entries(plan.services)
     .map(([s, rules]) => [s, c.services[s]?.external === false ? [] : rules.filter((r) => r.methods.some((m) => m !== 'GET'))] as const).filter(([, r]) => r.length));
   return Object.keys(folders).length && Object.keys(services).length ? { tools: [], packages: [], folders, services } : null;
@@ -171,7 +177,7 @@ export function additions(first: Plan, second: Plan): Plan | null {
   const adds: Plan = {
     tools: second.tools.filter((t) => !first.tools.includes(t)),
     packages: second.packages.filter((p) => !first.packages.includes(p)),
-    folders: Object.fromEntries(Object.entries(second.folders).filter(([f, m]) => !has(first.folders, f) || (first.folders[f] === 'ro' && m === 'rw'))),
+    folders: Object.fromEntries(Object.entries(second.folders).filter(([f, m]) => !Object.entries(first.folders).some(([k, fm]) => covers(k, f) && (m === 'ro' || fm === 'rw')))),
     services: Object.fromEntries(Object.entries(second.services)
       .map(([s, rules]) => [s, rules.filter((r) => !(has(first.services, s) ? first.services[s] : []).some((o) => rule(o) === rule(r)))] as const).filter(([, r]) => r.length)),
   };

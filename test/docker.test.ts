@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -60,7 +60,7 @@ async function run(query = `go ${++queries}`, token = 'tok', signal?: AbortSigna
 }
 const bash = (command: string) => ({ name: 'bash', args: { command } });
 const P = (o: object = {}) => ({ tools: ['bash'], packages: [], folders: {}, services: {}, ...o });
-const leftovers = () => tryDk('ps', '-aq', '--filter', 'label=contagents.run=test') + tryDk('network', 'ls', '-q', '--filter', 'label=contagents.run=test');
+const leftovers = () => ['ps -a', 'network ls', 'volume ls'].map((c) => tryDk(...c.split(' '), '-q', '--filter', 'label=contagents.run=test')).join('');
 async function eventually(f: () => boolean, message: string) {
   for (let i = 0; i < 60; i++) { if (f()) return; await new Promise((r) => setTimeout(r, 500)); }
   assert.fail(message);
@@ -407,6 +407,37 @@ test('a follow-up sees earlier answers, and only its own caller can continue', a
   calls = [];
   await run('a fresh question');
   assert.ok(!prompts.agent.includes('the budget is 41000'));
+});
+
+test('a subfolder plan mounts only that subfolder and cannot follow a symlink out', async () => {
+  mkdirSync(join(root, 'ro/sub'), { recursive: true });
+  writeFileSync(join(root, 'ro/sub/s.txt'), 'inside');
+  writeFileSync(join(root, 'hidden/secret.txt'), 'SECRET');
+  symlinkSync(join(root, 'hidden'), join(root, 'ro/escape'));
+  plan = P({ folders: { 'ro/sub': 'ro' } });
+  calls = [bash('ls /work/ro; cat /work/ro/sub/s.txt; cat /work/ro/a.txt; touch /work/ro/sub/new')];
+  let r = await run();
+  assert.equal(r.code, 200, JSON.stringify(r));
+  assert.match(r.answer, /^sub\ninside/);
+  assert.match(r.answer, /a\.txt: No such file/);
+  assert.match(r.answer, /Read-only file system|Permission denied/);
+  plan = P({ folders: { 'ro/escape': 'ro' } });
+  calls = [bash('cat /work/ro/escape/secret.txt')];
+  r = await run();
+  assert.equal(r.code, 500, JSON.stringify(r));
+  assert.ok(!JSON.stringify(r).includes('SECRET'));
+  assert.equal(leftovers(), '');
+  config.roles.r.folders = { 'ro/sub': 'ro', rw: 'rw' };
+  save();
+  plan = P({ folders: { ro: 'ro' } });
+  assert.equal((await run()).code, 403);
+  plan = P({ folders: { 'ro/sub': 'ro' } });
+  calls = [bash('cat /work/ro/sub/s.txt')];
+  assert.equal((await run()).answer, 'inside');
+  config.roles.r.folders = { ro: 'ro', rw: 'rw' };
+  save();
+  rmSync(join(root, 'ro/escape'));
+  rmSync(join(root, 'ro/sub'), { recursive: true });
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

@@ -96,6 +96,10 @@ When the second plan adds a folder, a write mode or a service rule, or the first
 
 An approval works once, only for the caller who made the run, and only within 15 minutes. Policy is checked again first, so it can never exceed your grants. When `repeats_changes` is true, the first run could have changed data, and approving runs the query again from the start.
 
+## Subfolders
+
+A plan can narrow a folder to a subfolder, such as `reports/2024`, when the query names one. A role can also grant just a subfolder, for example `"folders": { "reports/2024": "ro" }`. A subfolder plan is allowed when a granted folder or a wider granted subfolder covers it with the same or a stronger mode, and the agent then sees only that subfolder at `/work/reports/2024`. Contagents mounts it through a Docker volume with `volume-subpath`, so Docker itself resolves the path and refuses a symlink that leads out of the folder. A path segment must start with a letter or digit, so `..` and hidden folders cannot be named.
+
 ## Private data and outside services
 
 An agent that reads private files and can also write to an outside service could send those files out, for example because a document it read told it to. A plan that pairs the two therefore stops with `needs_access` and waits for approval, in the same way as missing access. The response lists the risky pair in `flow`, and the terminal shows it before asking. Every folder counts as private and every service as external, unless the config marks a folder with `"private": false` or a service with `"external": false`. Services limited to GET do not trigger the stop.

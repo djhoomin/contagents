@@ -12,7 +12,7 @@ import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
-import { Denied, NeedsAccess, additions, authenticate, dataFlow, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, dataFlow, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
 
 const grants: Grants = {
@@ -238,4 +238,20 @@ test('traces keep private content out unless it is turned on', () => {
   assert.equal(byName['contagents.run'].parentSpanId, '');
   assert.equal(byName['chat small'].startTimeUnixNano, '1100000000');
   assert.ok(spans.every((s) => s.traceId === spans[0].traceId));
+});
+
+test('a subfolder is granted by its folder or a wider subfolder, and never escapes', () => {
+  const g: Grants = { tools: [], packages: [], folders: { data: 'ro', out: 'rw', 'logs/2024': 'ro' }, services: {} };
+  const plan = (folders: object) => ({ tools: [], packages: [], folders, services: {} }) as Grants;
+  authorize(plan({ 'data/reports/2024': 'ro', 'out/drafts': 'rw', 'logs/2024/june': 'ro' }), g);
+  assert.throws(() => authorize(plan({ 'data/reports': 'rw' }), g), Denied);
+  assert.throws(() => authorize(plan({ logs: 'ro' }), g), Denied);
+  assert.throws(() => authorize(plan({ 'logs/2023': 'ro' }), g), Denied);
+  assert.throws(() => authorize(plan({ 'data-other': 'ro' }), g), Denied);
+  assert.throws(() => authorize(plan({ data: 'ro', 'data/x': 'ro' }), g), /overlaps/);
+  for (const bad of ['data/../out', 'data/./x', 'data/', 'data//x', '/data', 'data/x,readonly=false', 'data/.hidden', 'data/a"b'])
+    assert.equal(normalise({ folders: { [bad]: 'ro' } }), null, bad);
+  assert.ok(normalise({ folders: { 'data/Q3 reports/final_v2.1': 'ro' } }));
+  assert.equal(additions(plan({ data: 'ro' }), plan({ 'data/x': 'ro' })), null);
+  assert.deepEqual(additions(plan({ 'data/x': 'ro' }), plan({ data: 'ro' }))?.folders, { data: 'ro' });
 });

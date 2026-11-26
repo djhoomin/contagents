@@ -6,7 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { docker, quiet } from './docker.ts';
 import { fromPi, type Emit } from './events.ts';
 import { ROOT } from './images.ts';
-import type { Config, ModelRef, Plan } from './policy.ts';
+import { folderOf, type Config, type ModelRef, type Plan } from './policy.ts';
 import { sign } from './token.ts';
 
 const REGISTRY = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373';
@@ -91,6 +91,8 @@ export class Runner {
     await quiet(['rm', '-f', this.broker]);
     const nets = (await quiet(['network', 'ls', '-q', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
     for (const n of nets) await quiet(['network', 'rm', n]);
+    const volumes = (await quiet(['volume', 'ls', '-q', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
+    if (volumes.length) await quiet(['volume', 'rm', '-f', ...volumes]);
   }
 
   async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal; agent: boolean; emit: Emit }): Promise<Outcome> {
@@ -109,7 +111,11 @@ export class Runner {
     const asRoot = !!this.config.runtime && process.platform === 'darwin';
     const uid = asRoot ? 0 : process.getuid!(), gid = asRoot ? 0 : process.getgid!();
     const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
+    // A subfolder is mounted through a volume, because Docker then resolves the subpath itself and refuses symlinks that leave the folder.
+    const folders = Object.entries(o.plan.folders).map(([key, mode], i) => ({ key, mode, base: o.folders[folderOf(key)].path, sub: key.split('/').slice(1).join('/'), volume: `${name}-f${i}` }));
     try {
+      for (const f of folders.filter((f) => f.sub))
+        await docker(['volume', 'create', '--label', this.label, '--driver', 'local', '--opt', 'type=none', '--opt', 'o=bind', '--opt', `device=${f.base}`, f.volume]);
       await docker(['network', 'create', '--internal', '-o', 'com.docker.network.bridge.gateway_mode_ipv4=isolated', '--label', this.label, name]);
       await docker(['network', 'connect', '--alias', 'broker', name, this.broker]);
       // gVisor's own network stack bypasses Docker's embedded DNS, so the name goes in /etc/hosts.
@@ -118,7 +124,7 @@ export class Runner {
         ...(this.config.runtime ? ['--runtime', this.config.runtime] : []),
         '--user', `${uid}:${gid}`, '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--pids-limit', '256', '--log-driver', 'none',
         '--tmpfs', '/tmp:size=512m,mode=1777', '--tmpfs', `/home/agent:size=128m,uid=${uid},gid=${gid},mode=700`,
-        ...Object.entries(o.plan.folders).flatMap(([f, mode]) => ['--mount', `type=bind,src=${o.folders[f].path},dst=/work/${f}${mode === 'ro' ? ',readonly' : ''}`]),
+        ...folders.flatMap((f) => ['--mount', `${f.sub ? `type=volume,src=${f.volume},volume-subpath=${f.sub}` : `type=bind,src=${f.base}`},dst=/work/${f.key}${f.mode === 'ro' ? ',readonly' : ''}`]),
         '-e', 'CTA_TOKEN', '-e', 'CTA_MODELS_JSON', o.image,
         '--mode', 'rpc', '--no-session', '-ne', '-ns', '-np', '-nc', '-na', '--no-mcp', '--offline',
         '--model', `${piProvider}/${o.model.model}`, ...(tools.length ? ['--tools', tools.join(',')] : ['--no-tools']),
@@ -134,6 +140,7 @@ export class Runner {
       await quiet(['rm', '-f', name]);
       await quiet(['network', 'disconnect', '-f', name, this.broker]);
       await quiet(['network', 'rm', name]);
+      for (const f of folders.filter((f) => f.sub)) await quiet(['volume', 'rm', '-f', f.volume]);
     }
   }
 }
