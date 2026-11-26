@@ -100,10 +100,11 @@ test('bad credentials and bodies are refused', async () => {
 
 test('files follow their granted mode and ungranted files are absent', async () => {
   plan = P({ folders: { ro: 'ro', rw: 'rw' } });
-  calls = [bash('cat ro/a.txt; echo x > ro/b.txt; echo made > rw/new.txt; ls /work; echo y > /usr/x; id -u; grep CapEff /proc/self/status')];
+  calls = [bash('cat ro/a.txt; file ro/a.txt; echo x > ro/b.txt; echo made > rw/new.txt; ls /work; echo y > /usr/x; id -u; grep CapEff /proc/self/status')];
   const r = await run();
   assert.equal(r.code, 200, JSON.stringify(r));
   assert.match(r.answer, /readable/);
+  assert.match(r.answer, /ro\/a\.txt: ASCII text/);
   assert.match(r.answer, /b\.txt: Read-only file system/);
   assert.match(r.answer, /\/usr\/x: (Read-only file system|Permission denied)/); // gVisor checks the owner first
   assert.match(r.answer, /CapEff:\s+0000000000000000/);
@@ -231,13 +232,44 @@ test('a missing package is added once and the second run answers', async () => {
 test('an escalation cannot reach new data, repeat a change or happen twice', async () => {
   const jq = P({ packages: ['jq'] });
   let r = await escalate(P(), P({ packages: ['jq'], folders: { ro: 'ro' } }), []);
-  assert.deepEqual([r.code, r.status, r.agents], [409, 'needs_access', 1], JSON.stringify(r));
+  assert.deepEqual([r.code, r.status, r.agents, r.adds], [409, 'needs_access', 1, P({ tools: [], packages: ['jq'], folders: { ro: 'ro' } })], JSON.stringify(r));
+  assert.ok(!r.escalated && !r.repeats_changes);
   r = await escalate(P(), P({ packages: ['jq'], folders: { hidden: 'ro' } }), []);
   assert.deepEqual([r.code, r.agents], [403, 1], JSON.stringify(r));
-  r = await escalate(P({ folders: { rw: 'rw' } }), jq, []);
-  assert.deepEqual([r.code, r.missing, r.planners, r.agents], [409, ask.args.missing, 1, 1], JSON.stringify(r));
+  r = await escalate(P({ folders: { rw: 'rw' } }), P({ folders: { rw: 'rw' }, packages: ['jq'] }), []);
+  assert.deepEqual([r.code, r.missing, r.planners, r.agents, r.repeats_changes, r.adds.packages], [409, ask.args.missing, 2, 1, true, ['jq']], JSON.stringify(r));
   r = await escalate(P(), jq, [ask]);
-  assert.deepEqual([r.code, r.planners, r.agents], [409, 2, 2], JSON.stringify(r));
+  assert.deepEqual([r.code, r.planners, r.agents, r.adds], [409, 2, 2, undefined], JSON.stringify(r));
+});
+
+const approve = async (id: string, token = 'tok') => {
+  const r = await fetch(`http://127.0.0.1:18787/v1/runs/${id}/approve`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+  return { code: r.status, ...(await r.json() as any) };
+};
+
+test('a person can approve the exact access once, within grants and in time', async () => {
+  const wants = P({ folders: { ro: 'ro' } });
+  const stopped = await escalate(P(), wants, []);
+  assert.equal(stopped.code, 409, JSON.stringify(stopped));
+  assert.equal((await approve(stopped.run_id, 'tok2')).code, 404); // another caller cannot approve it
+  [calls2, planners, agents] = [[bash('cat ro/a.txt')], 0, 1];
+  const r = await approve(stopped.run_id);
+  assert.deepEqual([r.code, r.answer, r.approved_from, r.plan, planners], [200, 'readable', stopped.run_id, wants, 0], JSON.stringify(r));
+  assert.equal((await approve(stopped.run_id)).code, 404); // used once
+  assert.equal(leftovers(), '');
+
+  const late = await escalate(P(), wants, []);
+  app.db.prepare('UPDATE runs SET at = at - 3600000 WHERE id = ?').run(late.run_id);
+  assert.equal((await approve(late.run_id)).code, 410);
+
+  const revoked = await escalate(P(), wants, []);
+  config.roles.r.folders = { rw: 'rw' };
+  save();
+  [calls2, agents] = [[bash('cat ro/a.txt')], 1];
+  assert.deepEqual([(await approve(revoked.run_id)).code, agents], [403, 1]); // policy is checked again, so no agent starts
+  config.roles.r.folders = { ro: 'ro', rw: 'rw' };
+  save();
+  calls2 = [];
 });
 
 test('runs stream events, are stored, and are visible only to their caller', async () => {

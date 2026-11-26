@@ -1,4 +1,5 @@
 import { request } from 'node:http';
+import { createInterface } from 'node:readline/promises';
 import { apiUrl, readToken } from './home.ts';
 import { Progress, access, clean, describe, secs, usage } from './ui.ts';
 
@@ -25,8 +26,12 @@ async function json(res: AsyncIterable<any>): Promise<any> {
 }
 const refused = async (code: number, res: any) => fail(HINTS[code] ?? clean((await json(res).catch(() => ({}))).error ?? `The server replied ${code}.`));
 
-export async function run(query: string, asJson: boolean) {
-  const { code, res } = await call('POST', '/v1/runs', { query });
+export const run = (query: string, asJson: boolean) => stream('/v1/runs', { query }, asJson);
+export const approve = (id: string, asJson: boolean) =>
+  /^[0-9a-f]{16}$/.test(id) ? stream(`/v1/runs/${id}/approve`, {}, asJson) : fail('A run ID has 16 letters and digits. "contagents runs" lists them.');
+
+async function stream(path: string, payload: object, asJson: boolean): Promise<void> {
+  const { code, res } = await call('POST', path, payload);
   res.setEncoding('utf8');
   if (code !== 200) return refused(code, res);
   const began = Date.now(), progress = new Progress();
@@ -56,6 +61,14 @@ export async function run(query: string, asJson: boolean) {
   else if (status !== 200) console.error(`✗ ${clean(body.status)}. ${clean(body.error)}${body.missing ? `\n  The agent needed this. ${clean(body.missing)}` : ''}`);
   console.error(`\n${status === 200 ? 'Done' : 'Stopped'} in ${secs(Date.now() - began)}, ${usage({ input, output, cost })}. Details: contagents show ${id}`);
   if (status !== 200) process.exitCode = 1;
+  if (!body.adds) return;
+  // The caller sees the exact additions and never the agent's reasoning alone.
+  console.error(`\nThe agent asks for this extra access: ${clean(access(body.adds))}.${body.repeats_changes ? '\nApproving runs the query again, including any changes the first run already made.' : ''}`);
+  if (asJson || !process.stdin.isTTY || !process.stderr.isTTY) return console.error(`To allow it, run "contagents approve ${id}" within ${secs(body.approve_within_ms)}.`);
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  const yes = /^y(es)?$/i.test((await rl.question('Allow this access for one run? [y/N] ')).trim());
+  rl.close();
+  if (yes) { process.exitCode = 0; return approve(id, asJson); }
 }
 
 export async function runs() {

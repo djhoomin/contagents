@@ -6,10 +6,11 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { Denied, NeedsAccess, authenticate, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
 import { Runner } from './runner.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
+const APPROVAL_MS = 15 * 60_000;
 
 export async function startServer(configFile: string, log: (line: string) => void = () => {}) {
   const boot = loadConfig(configFile);
@@ -28,7 +29,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   };
   const daily = setInterval(cleanup, 86_400_000);
 
-  async function handle(id: string, principal: string, query: string, signal: AbortSignal, stream: Emit) {
+  async function handle(id: string, principal: string, query: string, signal: AbortSignal, stream: Emit, approved?: { from: string; plan: Plan }) {
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
     let seq = 0;
@@ -39,7 +40,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
     let retry: { first: Plan; missing: string } | undefined;
     const finish = async (code: number, status: string, result: object) => {
       for (const c of await runner.brokerCalls(id, began)) emit({ type: 'broker', ...c });
-      const body = { ...result, ...(retry && { escalated: true, first_plan: retry.first, missing: retry.missing }) };
+      const body = { ...result, ...(approved && { approved_from: approved.from }), ...(retry && code === 200 && { escalated: true, first_plan: retry.first, missing: retry.missing }) };
       db.prepare('UPDATE runs SET plan = ?, image = ?, cache = ?, status = ?, detail = ?, ms = ? WHERE id = ?')
         .run(audit.plan ? JSON.stringify(audit.plan) : null, audit.image ?? null, audit.cache ?? null, status, JSON.stringify(body), Date.now() - began, id);
       return { code, body: { run_id: id, status, ...body } };
@@ -52,7 +53,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
         const grants = grantsFor(config, principal);
         emit({ type: 'planning' });
         const planStart = Date.now();
-        let parsed: ReturnType<typeof parsePlan> = { error: '' };
+        // An approved plan was planned and shown to the caller already, and is checked again below.
+        let parsed: ReturnType<typeof parsePlan> = approved && !turn ? { plan: approved.plan } : { error: '' };
         for (let attempt = 0; attempt < 2 && 'error' in parsed; attempt++) {
           const reply = await runner.run({
             id: `${id}${turn}-p${attempt}`, image: images.baseTag, model: boot.models.planner, plan: NOTHING, folders: {}, signal, agent: false, emit,
@@ -70,10 +72,19 @@ export async function startServer(configFile: string, log: (line: string) => voi
           authorize(plan, grantsFor(now, principal));
           return now;
         };
+        const { packages } = check();
+        if (retry) try {
+          if (!canEscalate(retry.first)) throw new NeedsAccess('the run could change data, so it is not repeated without approval');
+          authorizeEscalation(retry.first, plan);
+        } catch (e) {
+          const adds = additions(retry.first, plan);
+          if (!(e instanceof NeedsAccess) || !adds) throw e;
+          // A person approves the exact additions, because the reason for them may come from a hostile document.
+          return await finish(409, 'needs_access', { error: e.message, missing: retry.missing, plan: retry.first, proposed: plan, adds,
+            ...(!canEscalate(retry.first) && { repeats_changes: true }), approve_within_ms: APPROVAL_MS });
+        }
         audit.plan = plan;
         emit({ type: 'planned', plan, ms: Date.now() - planStart });
-        const { packages } = check();
-        if (retry) authorizeEscalation(retry.first, plan);
         const imageStart = Date.now();
         const image = await images.acquire(plan.packages, packages, emit);
         emit({ type: 'image_ready', cache: image.cache, ms: Date.now() - imageStart });
@@ -92,7 +103,6 @@ export async function startServer(configFile: string, log: (line: string) => voi
         } finally { image.release(); }
         if ('answer' in outcome) return await finish(200, 'ok', { answer: outcome.answer, plan, cache: image.cache });
         if (retry) throw new NeedsAccess(`the second run also stopped, because ${outcome.missing}`);
-        if (!canEscalate(plan)) return await finish(409, 'needs_access', { error: 'the run could change data, so it is not repeated automatically', missing: outcome.missing, plan });
         retry = { first: plan, missing: outcome.missing };
         emit({ type: 'escalating', missing: outcome.missing });
       }
@@ -114,7 +124,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
     try {
       if (!ready) return send(503, { error: 'the server is still starting' });
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
-      const known = req.method === 'POST' ? req.url === '/v1/runs' : req.method === 'GET' && (view || req.url === '/v1/runs');
+      const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
+      const known = req.method === 'POST' ? req.url === '/v1/runs' || approve : req.method === 'GET' && (view || req.url === '/v1/runs');
       if (!known) return send(404, { error: 'not found' });
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
       const principal = token && authenticate(loadConfig(configFile), token);
@@ -136,8 +147,17 @@ export async function startServer(configFile: string, log: (line: string) => voi
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const c of req) { if ((size += c.length) > 65_536) return send(413, { error: 'body is over 64 KB' }); chunks.push(c); }
-      let query: unknown;
-      try { query = JSON.parse(Buffer.concat(chunks).toString())?.query; } catch { /* handled below */ }
+      let query: unknown, approved: { from: string; plan: Plan } | undefined;
+      if (approve) {
+        if (active >= boot.maxRuns) return send(429, { error: 'too many active runs' });
+        const row = db.prepare("SELECT query, detail, at, ms FROM runs WHERE id = ? AND principal = ? AND status = 'needs_access'").get(approve, principal) as any;
+        const proposed = row && JSON.parse(row.detail ?? '{}').proposed;
+        if (!proposed) return send(404, { error: 'this run has no access waiting for approval' });
+        if (Date.now() - row.at - row.ms > APPROVAL_MS) return send(410, { error: 'the approval expired, so run the query again' });
+        // An approval works once, even when two arrive together.
+        if (!db.prepare("UPDATE runs SET status = 'approved' WHERE id = ? AND status = 'needs_access'").run(approve).changes) return send(409, { error: 'this access was already approved' });
+        [query, approved] = [row.query, { from: approve, plan: proposed }];
+      } else try { query = JSON.parse(Buffer.concat(chunks).toString())?.query; } catch { /* handled below */ }
       if (typeof query !== 'string' || !query.trim()) return send(400, { error: 'send {"query": "..."}' });
       if (active >= boot.maxRuns) return send(429, { error: 'too many active runs' });
       const gone = new AbortController();
@@ -148,7 +168,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (streaming) { res.writeHead(200, { 'content-type': 'application/x-ndjson' }); line({ type: 'accepted', run_id: id }); }
       active++;
       try {
-        const r = await handle(id, principal, query, gone.signal, (e: Event) => line({ at: Date.now(), ...e }));
+        const r = await handle(id, principal, query, gone.signal, (e: Event) => line({ at: Date.now(), ...e }), approved);
         if (streaming) { line({ type: 'result', code: r.code, ...r.body }); res.end(); } else send(r.code, r.body);
       } finally { active--; }
     } catch (e) {

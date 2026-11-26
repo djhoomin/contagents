@@ -7,6 +7,7 @@ const USAGE = `usage:
   contagents serve [config]     start the server
   contagents service <action>   run in the background (install, uninstall, status, logs)
   contagents run "<query>"      ask for something (--json for the full result)
+  contagents approve <run-id>   allow the extra access a stopped run asked for
   contagents runs               list your recent runs
   contagents show <run-id>      show what a run did (--json for everything)
   contagents token              make a token for another caller`;
@@ -57,6 +58,7 @@ try {
     const token = randomBytes(32).toString('base64url');
     console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
   } else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json);
+  else if (cmd === 'approve' && arg) await (await import('./client.ts')).approve(arg, json);
   else if (cmd === 'runs') await (await import('./client.ts')).runs();
   else if (cmd === 'show' && arg) await (await import('./client.ts')).show(arg, json);
   else if (cmd === 'help' || cmd === '--help' || cmd === '-h') console.log(USAGE);

@@ -11,7 +11,7 @@ import { plist, unit } from '../src/service.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
-import { Denied, NeedsAccess, authenticate, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
 
 const grants: Grants = {
@@ -46,6 +46,18 @@ test('the planner sees only granted catalogue entries', () => {
   const c: any = { packages: { jq: { description: 'JSON' }, secretpkg: { description: 'x' } }, folders: { data: { description: 'd' }, out: { description: 'o' }, hr: { description: 'salaries' } }, services: { github: { description: 'g' } } };
   const p = plannerPrompt(c, grants, [['jq']], 'hi');
   assert.ok(p.includes('jq') && !p.includes('secretpkg') && !p.includes('salaries') && !p.includes('bash":'));
+});
+
+test('a proposal lists only what it adds', () => {
+  const first: Grants = { tools: ['read'], packages: [], folders: { data: 'ro', out: 'rw' }, services: { svc: [{ methods: ['GET', 'GET'], pathPrefix: '/a' }] } };
+  assert.equal(additions(first, { ...first, folders: { data: 'ro', out: 'ro' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/a' }] } }), null);
+  assert.deepEqual(additions(first, {
+    tools: ['read', 'bash'], packages: ['jq'], folders: { data: 'rw', out: 'rw', constructor: 'ro' },
+    services: { svc: [{ methods: ['GET'], pathPrefix: '/a' }, { methods: ['POST'], pathPrefix: '/a' }], other: [{ methods: ['GET'], pathPrefix: '/' }] },
+  }), {
+    tools: ['bash'], packages: ['jq'], folders: { data: 'rw', constructor: 'ro' },
+    services: { svc: [{ methods: ['POST'], pathPrefix: '/a' }], other: [{ methods: ['GET'], pathPrefix: '/' }] },
+  });
 });
 
 test('an escalation may add tools and packages and nothing else', () => {

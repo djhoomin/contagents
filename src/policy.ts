@@ -146,6 +146,19 @@ export function authorize(plan: Plan, g: Grants): void {
 export const canEscalate = (first: Plan) =>
   Object.values(first.folders).every((m) => m === 'ro') && Object.values(first.services).flat().every((r) => r.methods.every((m) => m === 'GET'));
 
+// What a second plan adds to the first, as a plan, or null when it adds nothing.
+export function additions(first: Plan, second: Plan): Plan | null {
+  const rule = (r: ServiceRule) => `${[...new Set(r.methods)].sort()} ${r.pathPrefix}`;
+  const adds: Plan = {
+    tools: second.tools.filter((t) => !first.tools.includes(t)),
+    packages: second.packages.filter((p) => !first.packages.includes(p)),
+    folders: Object.fromEntries(Object.entries(second.folders).filter(([f, m]) => !has(first.folders, f) || (first.folders[f] === 'ro' && m === 'rw'))),
+    services: Object.fromEntries(Object.entries(second.services)
+      .map(([s, rules]) => [s, rules.filter((r) => !(has(first.services, s) ? first.services[s] : []).some((o) => rule(o) === rule(r)))] as const).filter(([, r]) => r.length)),
+  };
+  return adds.tools.length || adds.packages.length || Object.keys(adds.folders).length || Object.keys(adds.services).length ? adds : null;
+}
+
 // The reason for an escalation can come from a hostile document, so it may never reach new data or a new destination.
 export function authorizeEscalation(first: Plan, second: Plan): void {
   const reach = (p: Plan) => ({

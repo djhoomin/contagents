@@ -74,7 +74,9 @@ All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front be
 
 An agent that lacks a tool or package can say so. The router then plans once more and starts a second container, and the response has `escalated`, `first_plan` and `missing`. The second plan may add tools and packages within your grants. It may not add a folder, a write mode or a service rule, because the agent's reason could come from a hostile document.
 
-A run with a writable folder or a service method other than GET is never repeated, because it may already have changed something. In these cases you get HTTP 409 with status `needs_access`, and you can reword the query.
+When the second plan adds a folder, a write mode or a service rule, or the first run had a writable folder or a service method other than GET, the run stops with HTTP 409 and status `needs_access`. The response lists the exact additions in `adds`. In a terminal, `contagents run` shows them and asks whether to allow them for one run. You can also run `contagents approve <run-id>` later, or send `POST /v1/runs/<run-id>/approve`. The approved run uses the proposed plan without calling the planner again, and the response names the stopped run in `approved_from`.
+
+An approval works once, only for the caller who made the run, and only within 15 minutes. Policy is checked again first, so it can never exceed your grants. When `repeats_changes` is true, the first run could have changed data, and approving runs the query again from the start.
 
 ## Image cleanup
 
