@@ -27,7 +27,7 @@ These items were left out of v1 on purpose. Each one lists what would make it wo
 
 ## Isolation
 
-- [ ] **gVisor or micro-VM runtime.** Plain containers share a kernel, so a kernel exploit would escape.
+- [ ] **Micro-VM runtime.** gVisor is supported, and a micro-VM such as Kata or Firecracker would give each agent hardware isolation. It needs nested virtualisation when Docker runs inside a VM, as it does on macOS.
 - [ ] **Less privileged Docker access.** Access to the Docker socket makes the router equivalent to root on its host.
 
 ## Setup and observability

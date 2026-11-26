@@ -105,12 +105,17 @@ export class Runner {
     const token = sign(this.secret, { run: o.id, ...o.model, services: o.plan.services, exp: Date.now() + o.timeoutMs + 30_000 });
     const hasServices = Object.keys(o.plan.services).length > 0;
     const tools = [...o.plan.tools, ...(hasServices ? ['service_request'] : []), ...(o.agent ? ['request_access'] : [])];
-    const uid = process.getuid!(), gid = process.getgid!();
+    // Docker's VM on macOS shows shared files as owned by root, and gVisor enforces that owner. Writes still land as you.
+    const asRoot = !!this.config.runtime && process.platform === 'darwin';
+    const uid = asRoot ? 0 : process.getuid!(), gid = asRoot ? 0 : process.getgid!();
     const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
     try {
       await docker(['network', 'create', '--internal', '-o', 'com.docker.network.bridge.gateway_mode_ipv4=isolated', '--label', this.label, name]);
       await docker(['network', 'connect', '--alias', 'broker', name, this.broker]);
-      await docker(['create', '-i', '--pull', 'never', '--name', name, '--label', this.label, '--network', name, ...HARDEN,
+      // gVisor's own network stack bypasses Docker's embedded DNS, so the name goes in /etc/hosts.
+      const ip = await docker(['inspect', '-f', `{{(index .NetworkSettings.Networks "${name}").IPAddress}}`, this.broker]);
+      await docker(['create', '-i', '--pull', 'never', '--name', name, '--label', this.label, '--network', name, '--add-host', `broker:${ip}`, ...HARDEN,
+        ...(this.config.runtime ? ['--runtime', this.config.runtime] : []),
         '--user', `${uid}:${gid}`, '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--pids-limit', '256', '--log-driver', 'none',
         '--tmpfs', '/tmp:size=512m,mode=1777', '--tmpfs', `/home/agent:size=128m,uid=${uid},gid=${gid},mode=700`,
         ...Object.entries(o.plan.folders).flatMap(([f, mode]) => ['--mount', `type=bind,src=${o.folders[f].path},dst=/work/${f}${mode === 'ro' ? ',readonly' : ''}`]),

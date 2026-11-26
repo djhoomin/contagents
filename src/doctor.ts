@@ -35,6 +35,10 @@ export async function checkConfig(): Promise<Check[]> {
   if (!existsSync(configPath())) return [{ ok: false, what: `config at ${configPath()}`, fix: 'Run "contagents setup".' }];
   try { c = loadConfig(configPath()); } catch (e) { return [{ ok: false, what: 'config is valid', fix: (e as Error).message }]; }
   out.push({ ok: true, what: `config at ${configPath()}` });
+  if (c.runtime) {
+    const runtimes = Object.keys(JSON.parse(await docker(['info', '-f', '{{json .Runtimes}}']).catch(() => '{}')));
+    out.push({ ok: runtimes.includes(c.runtime), what: `Docker has the ${c.runtime} runtime`, fix: 'Install gVisor as the README describes, or remove "runtime" from the config.' });
+  }
   out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
   const secrets = join(home(), 'secrets.env'), names = secretNames(secrets);
   for (const f of [secrets, join(home(), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });

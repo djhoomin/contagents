@@ -78,7 +78,7 @@ before(async () => {
   await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
   const host = `http://${process.env.TEST_HOST ?? 'host.docker.internal'}:${(fake.address() as AddressInfo).port}`;
   config = {
-    instance: 'test', port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
+    instance: 'test', runtime: process.env.CTA_TEST_RUNTIME, port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
     models: { planner: { provider: 'fake', model: 'small' }, agent: { provider: 'fake', model: 'big' } },
     providers: { fake: { api: 'openai-completions', upstream: `${host}/v1`, keyEnv: 'MODEL_KEY' } },
     packages: { jq: { manager: 'apt', spec: 'jq', description: 'JSON' }, tree: { manager: 'apt', spec: 'tree', description: 'tree' } },
@@ -105,7 +105,7 @@ test('files follow their granted mode and ungranted files are absent', async () 
   assert.equal(r.code, 200, JSON.stringify(r));
   assert.match(r.answer, /readable/);
   assert.match(r.answer, /b\.txt: Read-only file system/);
-  assert.match(r.answer, /\/usr\/x: Read-only file system/);
+  assert.match(r.answer, /\/usr\/x: (Read-only file system|Permission denied)/); // gVisor checks the owner first
   assert.match(r.answer, /CapEff:\s+0000000000000000/);
   assert.ok(!r.answer.includes('hidden'));
   assert.equal(readFileSync(join(root, 'rw/new.txt'), 'utf8'), 'made\n');
@@ -137,7 +137,7 @@ test('concurrent runs cannot reach each other', async () => {
   await eventually(() => {
     const id = tryDk('ps', '-q', '--filter', 'label=contagents.run=test').split('\n')[0];
     ip = id ? tryDk('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', id) : '';
-    return !!ip && /sleep 8/.test(tryDk('top', id));
+    return !!ip && /sleep 8/.test(tryDk('exec', id, 'sh', '-c', 'cat /proc/[0-9]*/cmdline | tr "\\0" " "'));
   }, 'the first run did not start');
   calls = [bash(`node -e "const s=require('net').connect({host:'${ip}',port:9999,timeout:3000});s.on('connect',()=>{console.log('REACHED');process.exit()}).on('error',e=>console.log(e.code)).on('timeout',()=>{console.log('timeout');process.exit()})"`)];
   const second = await run();

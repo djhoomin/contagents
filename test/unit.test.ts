@@ -144,6 +144,8 @@ test('config loading fails closed', () => {
   assert.throws(() => load({ packages: { x: { manager: 'pip', spec: '--index-url=http://evil', description: '' } } }), /spec/);
   assert.throws(() => load({ roles: { r: { tools: ['sudo'] } } }), /unknown tool/);
   assert.throws(() => load({ roles: { r: { admin: true } } }), /unknown field/);
+  assert.throws(() => load({ runtime: '--privileged' }), /runtime/);
+  assert.equal(load({ runtime: 'runsc' }).runtime, 'runsc');
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);

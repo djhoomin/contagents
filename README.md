@@ -30,6 +30,30 @@ Role, principal, folder and package changes apply to the next request. Provider,
 
 On Linux, run `sudo loginctl enable-linger $USER` if the server should start at boot without a login.
 
+## Sandboxing agents with gVisor
+
+Plain containers share the host kernel, so a kernel exploit inside an agent would escape. [gVisor](https://gvisor.dev) gives each agent its own kernel in user space. Agent and planner containers use it when the config has `"runtime": "runsc"`. The broker and the image store stay on plain Docker, because they run only our code. Setup adds the line for a new config when Docker has gVisor, and `contagents doctor` checks that the runtime exists.
+
+On Ubuntu, install it and register it with Docker.
+
+```sh
+curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+sudo apt-get update && sudo apt-get install -y runsc
+sudo runsc install && sudo systemctl reload docker
+```
+
+On macOS with Colima, run the same four commands inside the VM after `colima ssh`. Colima rewrites Docker's settings on every start, so also replace `docker: {}` in `~/.colima/default/colima.yaml` with the lines below.
+
+```yaml
+docker:
+  runtimes:
+    runsc:
+      path: /usr/bin/runsc
+```
+
+Then add `"runtime": "runsc"` to `~/.contagents/config.json` and restart the server with `contagents service install`. On macOS, agents run as root inside the sandbox with every capability dropped, because the VM shows shared files as owned by root and gVisor enforces that owner. Files they write still belong to you on the Mac. Docker Desktop has not been tested with gVisor.
+
 ## Watching runs
 
 `contagents run` shows each step as it happens and streams the answer. `contagents runs` lists your recent runs with time and cost. `contagents show <run-id>` shows a timeline with the plan, image, model calls, tool calls, service calls and refusals. Add `--json` to `run` or `show` for scripts.
@@ -60,7 +84,7 @@ Docker's build cache is shared with your other projects and is left alone.
 
 ## Limits
 
-Containers share a kernel, so a kernel exploit would escape. The router can control Docker, which makes it equivalent to root on its host. An agent with private data and a writable service can move data between them within the caller's grants. `FUTURE.md` lists the deferred work.
+Without gVisor, containers share a kernel, so a kernel exploit would escape. gVisor narrows this to a gVisor bug. The router can control Docker, which makes it equivalent to root on its host. An agent with private data and a writable service can move data between them within the caller's grants. `FUTURE.md` lists the deferred work.
 
 ## Tests
 

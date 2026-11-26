@@ -18,7 +18,7 @@ export type Grants = {
 };
 export type Plan = Grants;
 export type Config = {
-  instance: string; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number; coldDays: number;
+  instance: string; runtime?: string; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number; coldDays: number;
   models: { planner: ModelRef; agent: ModelRef };
   providers: Record<string, Provider>;
   packages: Record<string, Package>;
@@ -57,6 +57,7 @@ export function loadConfig(file: string): Config {
   };
   for (const key of ['providers', 'packages', 'folders', 'services', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
+  must(c.runtime === undefined || (typeof c.runtime === 'string' && NAME.test(c.runtime)), 'runtime name is invalid');
   for (const key of ['port', 'registryPort', 'maxRuns', 'hotImages', 'runTimeoutMs'] as const) must(Number.isInteger(c[key]) && c[key] > 0, `${key} must be a positive integer`);
   for (const key of ['retentionDays', 'coldDays'] as const) must(Number.isInteger(c[key]) && c[key] >= 0, `${key} must be a whole number of days, or 0 for no limit`);
   for (const key of ['providers', 'packages', 'folders', 'services', 'principals', 'roles'] as const)

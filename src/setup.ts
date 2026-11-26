@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { checkConfig, checkDocker, report } from './doctor.ts';
+import { docker } from './docker.ts';
 import { configPath, home, secretNames } from './home.ts';
 import { ROOT } from './images.ts';
 import { hashToken, loadConfig } from './policy.ts';
@@ -51,6 +52,9 @@ export async function setup(): Promise<boolean> {
     const folder = resolve((await ask('Which folder may agents read?', join(homedir(), 'contagents-data'))).replace(/^~(?=\/|$)/, homedir()));
     mkdirSync(folder, { recursive: true });
     c.folders.data = { path: realpathSync(folder), description: 'Documents and data' };
+    // gVisor gives each agent its own kernel, so a kernel exploit stays inside the sandbox.
+    if (/"runsc"/.test(await docker(['info', '-f', '{{json .Runtimes}}']).catch(() => ''))) c.runtime = 'runsc';
+    else console.log('Docker has no gVisor runtime, so agents share its kernel. The README explains how to add it.');
     c.principals.me.roles = ['analyst']; // the GitHub role in the example needs editing first
     writeFileSync(`${configPath()}.new`, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
     loadConfig(`${configPath()}.new`); // a bad answer stops here, before anything is kept
