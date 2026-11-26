@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readSecrets } from './home.ts';
 import { access } from './ui.ts';
 
 export type Telemetry = { url: string; headers?: Record<string, string>; content?: boolean };
@@ -53,11 +53,7 @@ export function toSpans(run: RunRecord, events: Stored[], content: boolean) {
 
 // Header values can name secrets as ${NAME}, read from secrets.env, so keys stay out of the config.
 export function exporter(t: Telemetry, secretsFile: string): (run: RunRecord, events: Stored[]) => void {
-  const secrets: Record<string, string> = {};
-  if (existsSync(secretsFile)) for (const line of readFileSync(secretsFile, 'utf8').split('\n')) {
-    const m = /^([A-Za-z_]\w*)=(\S.*)$/.exec(line);
-    if (m) secrets[m[1]] = m[2];
-  }
+  const secrets = readSecrets(secretsFile);
   const headers = Object.fromEntries(Object.entries(t.headers ?? {}).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_, n) => {
     if (!(n in secrets)) throw new Error(`telemetry header ${k} names ${n}, which is not in secrets.env`);
     return secrets[n];

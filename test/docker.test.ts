@@ -79,7 +79,7 @@ before(async () => {
   wipe();
   for (const d of ['conf', 'ro', 'rw', 'hidden']) mkdirSync(join(root, d), { recursive: true });
   writeFileSync(join(root, 'ro/a.txt'), 'readable');
-  writeFileSync(join(root, 'conf/secrets.env'), 'MODEL_KEY=real-model-key\nSVC_KEY=real-service-key\n');
+  writeFileSync(join(root, 'conf/secrets.env'), 'MODEL_KEY=real-model-key\nSVC_KEY=real-service-key\nUNUSED_KEY=never-sent\n');
   await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
   const host = `http://${process.env.TEST_HOST ?? 'host.docker.internal'}:${(fake.address() as AddressInfo).port}`;
   config = {
@@ -443,6 +443,14 @@ test('a subfolder plan mounts only that subfolder and cannot follow a symlink ou
   save();
   rmSync(join(root, 'ro/escape'));
   rmSync(join(root, 'ro/sub'), { recursive: true });
+});
+
+test('the broker receives only the secrets that providers and services name', () => {
+  const env = dk('inspect', '-f', '{{json .Config.Env}}', `${PREFIX}-broker`);
+  assert.match(env, /MODEL_KEY=real-model-key/);
+  assert.match(env, /SVC_KEY=real-service-key/);
+  assert.ok(!env.includes('UNUSED_KEY'), env);
+  assert.ok(!tryDk('inspect', '-f', '{{json .Args}}', `${PREFIX}-broker`).includes('real-'));
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {
