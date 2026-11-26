@@ -98,7 +98,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
           emit({ type: 'agent_started' });
           outcome = await runner.run({
             id: `${id}${turn}`, image: image.ref, model: boot.models.agent, plan, folders, signal, timeoutMs: boot.runTimeoutMs, agent: true, emit,
-            prompt: `You run in an isolated container. Folders: ${where}. Services: ${svc}. Installed packages: ${plan.packages.join(', ') || 'none'}. There is no other network access. If you cannot finish without a tool or package you do not have, call request_access. Otherwise answer.\n\nRequest:\n${query}`,
+            prompt: `You run in an isolated container. Folders: ${where}. Services: ${svc}. Installed packages: ${plan.packages.join(', ') || 'none'}. There is no other network access. If you cannot finish without a tool, package, folder or service you do not have, call request_access and name it. Do not guess paths outside these folders. Otherwise answer.\n\nRequest:\n${query}`,
           });
         } finally { image.release(); }
         if ('answer' in outcome) return await finish(200, 'ok', { answer: outcome.answer, plan, cache: image.cache });
