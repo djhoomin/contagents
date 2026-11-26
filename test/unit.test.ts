@@ -193,6 +193,11 @@ test('config loading fails closed', () => {
   const changed = load(tool());
   assert.match(changed.tools.my_tool.problem ?? '', /pinned hash/);
   assert.throws(() => checkTools(plan(['my_tool']), changed), Denied);
+  const people = (agent: object) => ({ roles: { r: {}, s: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] }, bot: { tokenSha256: hashToken('b'), roles: ['r'], ...agent } } });
+  load(people({ owner: 'me' }));
+  assert.throws(() => load(people({ owner: 'nobody' })), /owner that is a person/);
+  assert.throws(() => load(people({ owner: 'bot' })), /owner that is a person/);
+  assert.throws(() => load(people({ owner: 'me', roles: ['r', 's'] })), /role its owner/);
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);
