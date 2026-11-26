@@ -50,7 +50,8 @@ const fake = createServer(async (req, res) => {
 let app: Awaited<ReturnType<typeof startServer>>, config: any;
 const file = join(root, 'conf/config.json');
 const save = () => writeFileSync(file, JSON.stringify(config));
-async function run(query = 'go', token = 'tok', signal?: AbortSignal) {
+let queries = 0; // each query differs by default, so the plan cache does not reuse another test's plan
+async function run(query = `go ${++queries}`, token = 'tok', signal?: AbortSignal) {
   const r = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ query }), signal });
   return { code: r.status, ...(await r.json() as any) };
 }
@@ -317,6 +318,32 @@ test('runs stream events, are stored, and are visible only to their caller', asy
   assert.equal((await get(`/${id}`, 'bad')).status, 401);
 });
 
+test('a plan is reused only after a clean answer and never past policy', async () => {
+  plan = P();
+  calls = [];
+  planners = 0;
+  assert.equal((await run('same question')).code, 200);
+  const hit = await run('same question');
+  assert.deepEqual([hit.code, planners], [200, 1], JSON.stringify(hit)); // the second run skipped the planner
+  assert.equal((await run('same question', 'tok2')).code, 200);
+  assert.equal(planners, 2); // another caller never shares a cached plan
+  plan = P({ tools: ['read'], folders: { ro: 'ro' } });
+  config.roles.r.tools = ['read'];
+  save();
+  assert.equal((await run('same question')).code, 200); // the grants changed, so the prompt and key changed
+  assert.equal(planners, 3);
+  config.roles.r.tools = ['read', 'bash'];
+  save();
+  [plan, calls, plan2, calls2, agents] = [P(), [ask], P({ packages: ['jq'] }), [bash('jq --version')], 0];
+  const asked = await run('ask once');
+  calls2 = [];
+  assert.equal(asked.escalated, true, JSON.stringify(asked));
+  planners = 0;
+  calls = [];
+  await run('ask once');
+  assert.equal(planners, 1); // an escalated plan is not cached
+});
+
 test('revoking a grant denies the next run even with a cached image', async () => {
   plan = P({ packages: ['jq'] });
   calls = [];
@@ -360,7 +387,7 @@ test('startup removes unreachable and unused images and keeps the rest', { timeo
   dk('push', '-q', `${repo}:orphan`);
   dk('tag', app.images.baseTag, 'contagents-base-test:old');
   app.db.prepare('UPDATE images SET last_used = ? WHERE fingerprint = ?').run(Date.now() - 31 * 86_400_000, tree.fingerprint);
-  app.db.prepare('INSERT INTO images VALUES (?, ?, ?, 0, 0, ?)').run('oldbase', '["jq"]', `${repo}@sha256:${'0'.repeat(64)}`, Date.now());
+  app.db.prepare('INSERT INTO images (fingerprint, packages, ref, hot, uses, last_used) VALUES (?, ?, ?, 0, 0, ?)').run('oldbase', '["jq"]', `${repo}@sha256:${'0'.repeat(64)}`, Date.now());
   const size = () => Number(dk('exec', `${PREFIX}-registry`, 'du', '-sk', '/var/lib/registry').split(/\s/)[0]);
   const before = size();
   await app.stop();

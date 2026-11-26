@@ -78,6 +78,10 @@ When the second plan adds a folder, a write mode or a service rule, or the first
 
 An approval works once, only for the caller who made the run, and only within 15 minutes. Policy is checked again first, so it can never exceed your grants. When `repeats_changes` is true, the first run could have changed data, and approving runs the query again from the start.
 
+## Plan cache
+
+A repeated query reuses its plan for a day and skips the planner, and the progress shows "Reused a plan". The cache key covers the caller, the planner model, the caller's grants, the catalogue, the file types in granted folders and the exact query, so a change to any of them plans again. A cached plan is still checked against current policy before it runs. Only a plan whose run answered without extra access is kept, and a cached plan that later fails or escalates is dropped.
+
 ## Image cleanup
 
 When the server starts, before it accepts requests, it removes images that no request can reach any more. These are images built on an old base, or from a package that changed or left the catalogue. It also removes images unused for `coldDays`, which is 30 unless you change it, and 0 turns off the age limit. A removed image is rebuilt when it is next needed.

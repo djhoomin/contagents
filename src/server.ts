@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -10,7 +10,7 @@ import { Denied, NeedsAccess, additions, authenticate, authorize, authorizeEscal
 import { Runner } from './runner.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
-const APPROVAL_MS = 15 * 60_000;
+const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
 
 export async function startServer(configFile: string, log: (line: string) => void = () => {}) {
   const boot = loadConfig(configFile);
@@ -37,9 +37,12 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (stored(e)) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
       stream(e);
     };
-    let retry: { first: Plan; missing: string } | undefined;
+    let retry: { first: Plan; missing: string } | undefined, cacheKey = '', cached = false;
     const finish = async (code: number, status: string, result: object) => {
       for (const c of await runner.brokerCalls(id, began)) emit({ type: 'broker', ...c });
+      // Only a plan that answered without more access is worth repeating.
+      if (cacheKey && (code !== 200 || retry)) db.prepare('DELETE FROM plans WHERE key = ?').run(cacheKey);
+      else if (cacheKey && !cached) db.prepare('INSERT OR REPLACE INTO plans VALUES (?, ?, ?)').run(cacheKey, JSON.stringify(audit.plan), Date.now());
       const body = { ...result, ...(approved && { approved_from: approved.from }), ...(retry && code === 200 && { escalated: true, first_plan: retry.first, missing: retry.missing }) };
       db.prepare('UPDATE runs SET plan = ?, image = ?, cache = ?, status = ?, detail = ?, ms = ? WHERE id = ?')
         .run(audit.plan ? JSON.stringify(audit.plan) : null, audit.image ?? null, audit.cache ?? null, status, JSON.stringify(body), Date.now() - began, id);
@@ -55,6 +58,13 @@ export async function startServer(configFile: string, log: (line: string) => voi
         const planStart = Date.now();
         // An approved plan was planned and shown to the caller already, and is checked again below.
         let parsed: ReturnType<typeof parsePlan> = approved && !turn ? { plan: approved.plan } : { error: '' };
+        if (!approved && !turn) {
+          // The prompt holds the grants, catalogue, file types and query, so it is the cache key. A cached plan is still authorised below.
+          const prompt = plannerPrompt(config, grants, images.known(grants.packages), query);
+          cacheKey = createHash('sha256').update(JSON.stringify([principal, boot.models.planner, prompt])).digest('hex');
+          const hit = db.prepare('SELECT plan FROM plans WHERE key = ? AND at > ?').get(cacheKey, Date.now() - PLAN_CACHE_MS) as { plan: string } | undefined;
+          if (hit) [parsed, cached] = [{ plan: JSON.parse(hit.plan) }, true];
+        }
         for (let attempt = 0; attempt < 2 && 'error' in parsed; attempt++) {
           const reply = await runner.run({
             id: `${id}${turn}-p${attempt}`, image: images.baseTag, model: boot.models.planner, plan: NOTHING, folders: {}, signal, agent: false, emit,
@@ -84,7 +94,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
             ...(!canEscalate(retry.first) && { repeats_changes: true }), approve_within_ms: APPROVAL_MS });
         }
         audit.plan = plan;
-        emit({ type: 'planned', plan, ms: Date.now() - planStart });
+        emit({ type: 'planned', plan, ms: Date.now() - planStart, ...(cached && !turn && { cached }) });
         const imageStart = Date.now();
         const image = await images.acquire(plan.packages, packages, emit);
         emit({ type: 'image_ready', cache: image.cache, ms: Date.now() - imageStart });

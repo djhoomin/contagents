@@ -16,7 +16,7 @@ export const usage = (u: any) => `${u.input} tokens in, ${u.output} out${u.cost 
 export function describe(e: Event): { line?: string; status?: string } {
   switch (e.type) {
     case 'planning': return { status: 'Choosing the least access needed' };
-    case 'planned': return { line: `✓ Planned in ${secs(e.ms)}. Access is ${oneLine(access(e.plan), 200)}`, status: 'Preparing the image' };
+    case 'planned': return { line: `✓ ${e.cached ? 'Reused a plan' : `Planned in ${secs(e.ms)}`}. Access is ${oneLine(access(e.plan), 200)}`, status: 'Preparing the image' };
     case 'image': return { status: `${e.stage === 'building' ? `${e.expired ? 'Rebuilding an expired' : 'Building an'} image with` : 'Fetching the cold image with'} ${e.packages.join(', ')}` };
     case 'image_ready': return { line: `✓ Image ready in ${secs(e.ms)} (${e.cache})` };
     case 'agent_started': return { status: 'Starting the agent' };

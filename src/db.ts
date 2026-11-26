@@ -16,6 +16,7 @@ export function openDb(file: string) {
     CREATE TABLE IF NOT EXISTS events (
       run_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY (run_id, seq)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS plans (key TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
   `);
   // Images from before expiry have no build time, so 0 marks them as old and they are rebuilt once.
   if (!(db.prepare('PRAGMA table_info(images)').all() as { name: string }[]).some((c) => c.name === 'built')) db.exec('ALTER TABLE images ADD COLUMN built INTEGER NOT NULL DEFAULT 0');
@@ -25,6 +26,7 @@ export type Db = ReturnType<typeof openDb>;
 
 // Removes runs older than the limit with their events, and keeps any that are still running. Zero days keeps everything.
 export function prune(db: Db, days: number, now = Date.now()): number {
+  db.prepare('DELETE FROM plans WHERE at < ?').run(now - 86_400_000);
   if (!days) return 0;
   const old = "SELECT id FROM runs WHERE at < ? AND status <> 'running'", cutoff = now - days * 86_400_000;
   db.exec('BEGIN IMMEDIATE');
