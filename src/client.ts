@@ -58,8 +58,9 @@ async function stream(path: string, payload: object, asJson: boolean): Promise<v
   const { type: _, code: status, ...body } = result;
   if (asJson) console.log(JSON.stringify(body, null, 2));
   else if (status === 200 && !(process.stdout.isTTY && shown === body.answer)) console.log(clean(body.answer)); // not already streamed
-  else if (status !== 200) console.error(`✗ ${clean(body.status)}. ${clean(body.error)}${body.missing ? `\n  The agent needed this. ${clean(body.missing)}` : ''}`);
-  console.error(`\n${status === 200 ? 'Done' : 'Stopped'} in ${secs(Date.now() - began)}, ${usage({ input, output, cost })}. Details: contagents show ${id}`);
+  // An approvable stop is explained by the prompt below, so it is not shown as a failure.
+  else if (status !== 200 && !body.adds) console.error(`✗ ${clean(body.status)}. ${clean(body.error)}${body.missing ? `\n  The agent needed this. ${clean(body.missing)}` : ''}`);
+  console.error(`\n${status === 200 ? 'Done' : body.adds ? 'Paused' : 'Stopped'} in ${secs(Date.now() - began)}, ${usage({ input, output, cost })}. Details: contagents show ${id}`);
   if (status !== 200) process.exitCode = 1;
   if (!body.adds) return;
   // The caller sees the exact additions and never the agent's reasoning alone.
