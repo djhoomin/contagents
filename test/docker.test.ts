@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSyn
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { Script } from 'node:vm';
 import { after, before, test } from 'node:test';
 import { hashToken } from '../src/policy.ts';
 import { startServer } from '../src/server.ts';
@@ -388,7 +389,9 @@ test('the dashboard is served locally with strict headers and other host names a
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy') ?? '', /script-src 'self'/);
   assert.match(await page.text(), /<title>Contagents<\/title>/);
-  assert.equal((await fetch('http://localhost:18787/app.js')).status, 200);
+  const script = await fetch('http://localhost:18787/app.js');
+  assert.match(script.headers.get('content-type') ?? '', /javascript/);
+  new Script(await script.text()); // the stripped TypeScript must parse as JavaScript
   const rebound = await new Promise<number>((ok) => request('http://127.0.0.1:18787/v1/runs', { headers: { host: 'evil.example:18787', authorization: 'Bearer tok' } }, (r) => ok(r.statusCode!)).end());
   assert.equal(rebound, 421);
 });

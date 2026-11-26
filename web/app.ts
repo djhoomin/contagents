@@ -1,31 +1,36 @@
-'use strict';
+// Served as JavaScript after Node strips the types, so only erasable type syntax belongs here.
 // Every piece of run data is untrusted, so it only ever reaches the page as text nodes.
-const $ = (id) => document.getElementById(id);
+type Plan = { tools?: string[]; packages?: string[]; folders?: Record<string, string>; services?: Record<string, { methods: string[]; pathPrefix: string }[]> };
+type RunEvent = { type: string; at: number; [key: string]: any };
+type Result = { error?: string; answer?: string; proposed?: Plan; adds?: Plan; flow?: Plan; repeats_changes?: boolean; approve_within_ms?: number; [key: string]: any };
+type View = { id: string; query: string; status: string; at: number; ms?: number; finished?: number; plan?: Plan; cache?: string; events: RunEvent[]; answer?: string; result?: Result | null };
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const KEY = 'contagents-token';
 let token = '';
 try { token = sessionStorage.getItem(KEY) || ''; } catch { /* storage can be blocked */ }
-let selected = '', poll = 0, live = false, followUp = null;
+let selected = '', poll = 0, live = false, followUp: { id: string; query: string } | null = null;
 
-function el(tag, props = {}, ...kids) {
+function el(tag: string, props: Record<string, any> = {}, ...kids: unknown[]): HTMLElement {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === 'class') e.className = v;
-    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v as EventListener);
     else e.setAttribute(k, v);
   }
   for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : String(c));
   return e;
 }
 
-const secs = (ms) => (ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
-const money = (n) => (n ? `$${n.toFixed(4)}` : '');
-function access(p) {
+const secs = (ms: number) => (ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
+const money = (n: number) => (n ? `$${n.toFixed(4)}` : '');
+function access(p: Plan | undefined): string {
   const items = [...(p?.tools ?? []), ...(p?.packages ?? []), ...Object.entries(p?.folders ?? {}).map(([f, m]) => `${f} (${m})`),
     ...Object.entries(p?.services ?? {}).map(([s, rules]) => `${s} (${rules.map((r) => `${r.methods.join('/')} ${r.pathPrefix}`).join(', ')})`)];
   return items.join(', ') || 'no access needed';
 }
 // The same wording as the terminal.
-function describe(e) {
+function describe(e: RunEvent): string | null {
   switch (e.type) {
     case 'planned': return `✓ ${e.cached ? 'Reused a plan' : `Planned in ${secs(e.ms)}`}. Access is ${access(e.plan)}`;
     case 'image': return `… ${e.stage === 'building' ? (e.expired ? 'Rebuilding an expired image with' : 'Building an image with') : 'Fetching the cold image with'} ${e.packages.join(', ')}`;
@@ -41,35 +46,35 @@ function describe(e) {
   }
 }
 
-async function api(path, init = {}) {
-  const r = await fetch(path, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers || {}) } });
+async function api(path: string, init: RequestInit = {}): Promise<Response> {
+  const r = await fetch(path, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers as Record<string, string> | undefined) } });
   if (r.status === 401) { signOut('The token was not accepted.'); throw new Error('unauthorised'); }
   return r;
 }
 
 // Reads an NDJSON run stream and hands each record to onRecord.
-async function stream(path, body, onRecord) {
+async function stream(path: string, body: object, onRecord: (record: RunEvent & Result) => void): Promise<void> {
   const r = await api(path, { method: 'POST', body: JSON.stringify(body), headers: { accept: 'application/x-ndjson' } });
   if (r.headers.get('content-type') !== 'application/x-ndjson') {
-    const j = await r.json().catch(() => ({}));
-    onRecord({ type: 'result', code: r.status, status: 'refused', error: j.error || `The server replied ${r.status}.` });
+    const j: { error?: string } = await r.json().catch(() => ({}));
+    onRecord({ type: 'result', at: Date.now(), code: r.status, status: 'refused', error: j.error || `The server replied ${r.status}.` });
     return;
   }
-  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = r.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
     buffer += value;
-    for (let i; (i = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(i + 1)) onRecord(JSON.parse(buffer.slice(0, i)));
+    for (let i: number; (i = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(i + 1)) onRecord(JSON.parse(buffer.slice(0, i)));
   }
 }
 
-function render(view) {
+function render(view: View): void {
   const box = $('detail');
   const usage = view.events.filter((e) => e.type === 'model_call').reduce((u, e) => ({ input: u.input + e.input, output: u.output + e.output, cost: u.cost + e.cost }), { input: 0, output: 0, cost: 0 });
-  const r = view.result || {};
-  const lines = view.events.map((e) => [e.at, describe(e)]).filter(([, text]) => text);
+  const r: Result = view.result || {};
+  const lines = view.events.map((e) => [e.at, describe(e)] as const).filter(([, text]) => text);
   box.replaceChildren(...[
     el('dl', {},
       el('dt', {}, 'Query'), el('dd', {}, view.query),
@@ -86,11 +91,11 @@ function render(view) {
   box.hidden = false;
 }
 
-function approval(view) {
+function approval(view: View): HTMLElement | null {
   const r = view.result;
   if (view.status !== 'needs_access' || !r?.proposed) return null;
-  if (r.approve_within_ms && Date.now() - view.finished > r.approve_within_ms) return el('p', { class: 'hint' }, 'The approval time has passed, so run the query again.');
-  const button = el('button', { type: 'button', onclick: () => { button.disabled = true; follow(`/v1/runs/${view.id}/approve`, {}, view.query); } }, 'Allow for one run');
+  if (r.approve_within_ms && Date.now() - (view.finished ?? 0) > r.approve_within_ms) return el('p', { class: 'hint' }, 'The approval time has passed, so run the query again.');
+  const button = el('button', { type: 'button', onclick: () => { (button as HTMLButtonElement).disabled = true; follow(`/v1/runs/${view.id}/approve`, {}, view.query); } }, 'Allow for one run');
   return el('div', { class: 'approval' },
     r.adds ? el('p', {}, `The agent asks for this extra access: ${access(r.adds)}.`) : null,
     r.flow ? el('p', {}, `This run would let an agent read private data and send data out: ${access(r.flow)}.`) : null,
@@ -99,10 +104,10 @@ function approval(view) {
 }
 
 // Starts a run, or an approval, and shows it as it happens.
-async function follow(path, body, query) {
+async function follow(path: string, body: object, query: string): Promise<void> {
   clearInterval(poll);
   live = true;
-  const view = { id: '', query, status: 'running', at: Date.now(), events: [], answer: '', result: null };
+  const view: View = { id: '', query, status: 'running', at: Date.now(), events: [], answer: '', result: null };
   render(view);
   try {
     await stream(path, body, (rec) => {
@@ -117,12 +122,12 @@ async function follow(path, body, query) {
       render(view);
     });
   } catch (e) {
-    if (e.message !== 'unauthorised') { view.status = 'failed'; view.result = { error: 'The connection closed before the run finished.' }; render(view); }
+    if ((e as Error).message !== 'unauthorised') { view.status = 'failed'; view.result = { error: 'The connection closed before the run finished.' }; render(view); }
   } finally { live = false; }
   loadRuns();
 }
 
-async function show(id) {
+async function show(id: string): Promise<void> {
   selected = id;
   clearInterval(poll);
   const load = async () => {
@@ -131,19 +136,19 @@ async function show(id) {
     const run = await r.json();
     render({ ...run, answer: run.result?.answer, finished: run.at + (run.ms ?? 0) });
     if (run.status !== 'running') clearInterval(poll);
-    for (const tr of $('runs').children) tr.setAttribute('aria-selected', String(tr.dataset.id === id));
+    for (const tr of $('runs').children) tr.setAttribute('aria-selected', String((tr as HTMLElement).dataset.id === id));
   };
   await load();
-  poll = setInterval(load, 2000);
+  poll = window.setInterval(load, 2000);
 }
 
-async function loadRuns() {
+async function loadRuns(): Promise<void> {
   const r = await api('/v1/runs');
   if (!r.ok) return;
-  const { runs } = await r.json();
+  const { runs }: { runs: any[] } = await r.json();
   $('empty').hidden = runs.length > 0;
   $('runs').replaceChildren(...runs.map((run) => {
-    const tr = el('tr', { tabindex: '0', 'aria-selected': String(run.id === selected), onclick: () => show(run.id), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(run.id); } } },
+    const tr = el('tr', { tabindex: '0', 'aria-selected': String(run.id === selected), onclick: () => show(run.id), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(run.id); } } },
       el('td', {}, new Date(run.at).toLocaleString()),
       el('td', { class: `status-${run.status}` }, run.status),
       el('td', { class: 'num' }, run.ms == null ? '' : secs(run.ms)),
@@ -155,14 +160,14 @@ async function loadRuns() {
   }));
 }
 
-function setFollowUp(view) {
+function setFollowUp(view: View | null): void {
   followUp = view && { id: view.id, query: view.query };
   $('following').hidden = !followUp;
   $('following-query').textContent = followUp ? followUp.query : '';
   if (followUp) $('query').focus();
 }
 
-function signOut(message = '') {
+function signOut(message = ''): void {
   token = '';
   try { sessionStorage.removeItem(KEY); } catch { /* nothing kept */ }
   clearInterval(poll);
@@ -172,7 +177,7 @@ function signOut(message = '') {
   $('signin-error').textContent = message;
 }
 
-function signIn() {
+function signIn(): void {
   $('signin').hidden = true;
   $('app').hidden = false;
   $('signout').hidden = false;
@@ -181,19 +186,19 @@ function signIn() {
 
 $('signin').addEventListener('submit', (e) => {
   e.preventDefault();
-  token = $('token').value.trim();
+  token = $<HTMLInputElement>('token').value.trim();
   try { sessionStorage.setItem(KEY, token); } catch { /* the token lasts until reload */ }
-  $('token').value = '';
+  $<HTMLInputElement>('token').value = '';
   signIn();
 });
 $('signout').addEventListener('click', () => signOut());
 $('unfollow').addEventListener('click', () => setFollowUp(null));
 $('ask').addEventListener('submit', (e) => {
   e.preventDefault();
-  const query = $('query').value.trim();
+  const query = $<HTMLTextAreaElement>('query').value.trim();
   if (!query) return;
   follow('/v1/runs', followUp ? { query, continue: followUp.id } : { query }, query);
-  $('query').value = '';
+  $<HTMLTextAreaElement>('query').value = '';
   setFollowUp(null);
 });
 setInterval(() => { if (token && !document.hidden) loadRuns().catch(() => {}); }, 10_000);
