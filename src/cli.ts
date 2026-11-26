@@ -6,13 +6,14 @@ const USAGE = `usage:
   contagents doctor             check this machine and the configuration
   contagents serve [config]     start the server
   contagents service <action>   run in the background (install, uninstall, status, logs)
-  contagents run "<query>"      ask for something (--json for the full result)
+  contagents run "<query>"      ask for something (--continue to follow up on your last run, --json for the full result)
   contagents approve <run-id>   allow the extra access a stopped run asked for
   contagents runs               list your recent runs
   contagents show <run-id>      show what a run did (--json for everything)
   contagents token              make a token for another caller`;
 
-const args = process.argv.slice(2).filter((a) => a !== '--json');
+const args = process.argv.slice(2).filter((a) => a !== '--json' && a !== '--continue');
+const follow = process.argv.includes('--continue');
 const json = process.argv.includes('--json');
 const [cmd, arg] = args;
 
@@ -57,7 +58,7 @@ try {
     const { hashToken } = await import('./policy.ts');
     const token = randomBytes(32).toString('base64url');
     console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
-  } else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json);
+  } else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json, follow);
   else if (cmd === 'approve' && arg) await (await import('./client.ts')).approve(arg, json);
   else if (cmd === 'runs') await (await import('./client.ts')).runs();
   else if (cmd === 'show' && arg) await (await import('./client.ts')).show(arg, json);

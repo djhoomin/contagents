@@ -62,6 +62,10 @@ Everything stays in `state/contagents.db` on this machine. It holds queries, ans
 
 Runs and their events are deleted after `retentionDays`, which is 90 unless you change it in `config.json`. Set it to 0 to keep everything. Cleanup happens when the server starts and once a day.
 
+### Follow-up questions
+
+`contagents run --continue "and what about Q4?"` follows up on your most recent run. Over the API, send `"continue": "<run-id>"` with the query, and the dashboard has an "Ask a follow-up" button on answered runs. The planner and the agent see the questions and answers of up to five earlier answered turns in that conversation, as untrusted text. Each turn is planned and authorised again, so access never carries over from one turn to the next. Only the caller who started a conversation can continue it, and the response names it in `session`.
+
 ### Dashboard
 
 Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick.

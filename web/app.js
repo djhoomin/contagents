@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const KEY = 'contagents-token';
 let token = '';
 try { token = sessionStorage.getItem(KEY) || ''; } catch { /* storage can be blocked */ }
-let selected = '', poll = 0, live = false;
+let selected = '', poll = 0, live = false, followUp = null;
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -80,6 +80,7 @@ function render(view) {
       el('dt', {}, 'Time'), el('dd', {}, `${new Date(view.at).toLocaleString()}${view.ms != null ? `, took ${secs(view.ms)}` : ''}`)),
     el('ol', { class: 'timeline mono' }, lines.map(([at, text]) => el('li', {}, el('span', { class: 'at' }, `+${secs(at - view.at)}`), el('span', {}, text)))),
     approval(view),
+    view.status === 'ok' && view.id ? el('button', { type: 'button', class: 'secondary', onclick: () => setFollowUp(view) }, 'Ask a follow-up') : null,
     view.answer ? el('pre', { class: 'answer' }, view.answer) : r.error ? el('p', { class: 'answer error' }, r.error) : null,
   ].filter(Boolean));
   box.hidden = false;
@@ -154,6 +155,13 @@ async function loadRuns() {
   }));
 }
 
+function setFollowUp(view) {
+  followUp = view && { id: view.id, query: view.query };
+  $('following').hidden = !followUp;
+  $('following-query').textContent = followUp ? followUp.query : '';
+  if (followUp) $('query').focus();
+}
+
 function signOut(message = '') {
   token = '';
   try { sessionStorage.removeItem(KEY); } catch { /* nothing kept */ }
@@ -179,10 +187,14 @@ $('signin').addEventListener('submit', (e) => {
   signIn();
 });
 $('signout').addEventListener('click', () => signOut());
+$('unfollow').addEventListener('click', () => setFollowUp(null));
 $('ask').addEventListener('submit', (e) => {
   e.preventDefault();
   const query = $('query').value.trim();
-  if (query) follow('/v1/runs', { query }, query);
+  if (!query) return;
+  follow('/v1/runs', followUp ? { query, continue: followUp.id } : { query }, query);
+  $('query').value = '';
+  setFollowUp(null);
 });
 setInterval(() => { if (token && !document.hidden) loadRuns().catch(() => {}); }, 10_000);
 if (token) signIn(); else signOut();

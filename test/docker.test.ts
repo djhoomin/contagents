@@ -16,7 +16,7 @@ const tryDk = (...a: string[]) => { try { return dk(...a); } catch { return ''; 
 
 // The fake model returns this plan to the planner, and runs these tool calls as the agent.
 // A second plan and second set of calls apply after an escalation.
-const traces: any[] = [];
+const traces: any[] = [], prompts = { planner: '', agent: '' };
 let plan: any, plan2: any, calls: { name: string; args: object }[] = [], calls2: typeof calls = [], planners = 0, agents = 0, hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
 const fake = createServer(async (req, res) => {
   let b = '';
@@ -34,6 +34,7 @@ const fake = createServer(async (req, res) => {
   const results = j.messages.filter((m: any) => m.role === 'tool');
   const second = text.includes('It stopped because something was missing');
   if (planner) planners++; else if (!results.length) agents++;
+  prompts[planner ? 'planner' : 'agent'] = text;
   if (!planner && hang) return; // never answers
   const send = (delta: object, finish: string | null) => res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', model: j.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -388,6 +389,24 @@ test('the dashboard is served locally with strict headers and other host names a
   assert.equal((await fetch('http://localhost:18787/app.js')).status, 200);
   const rebound = await new Promise<number>((ok) => request('http://127.0.0.1:18787/v1/runs', { headers: { host: 'evil.example:18787', authorization: 'Bearer tok' } }, (r) => ok(r.statusCode!)).end());
   assert.equal(rebound, 421);
+});
+
+test('a follow-up sees earlier answers, and only its own caller can continue', async () => {
+  plan = P();
+  calls = [bash('echo the budget is 41000')];
+  const first = await run('what is the budget?');
+  calls = [bash('echo noted')];
+  const second = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: 'Bearer tok' }, body: JSON.stringify({ query: 'and in euro?', continue: first.run_id }) }).then((r) => r.json()) as any;
+  assert.equal(second.session, first.run_id, JSON.stringify(second));
+  for (const p of [prompts.planner, prompts.agent]) assert.ok(p.includes('what is the budget?') && p.includes('the budget is 41000'), p);
+  const third = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: 'Bearer tok' }, body: JSON.stringify({ query: 'thanks', continue: second.run_id }) }).then((r) => r.json()) as any;
+  assert.equal(third.session, first.run_id);
+  assert.ok(prompts.agent.includes('and in euro?'));
+  const other = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: 'Bearer tok2' }, body: JSON.stringify({ query: 'x', continue: first.run_id }) });
+  assert.equal(other.status, 404);
+  calls = [];
+  await run('a fresh question');
+  assert.ok(!prompts.agent.includes('the budget is 41000'));
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

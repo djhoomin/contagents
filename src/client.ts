@@ -26,7 +26,14 @@ async function json(res: AsyncIterable<any>): Promise<any> {
 }
 const refused = async (code: number, res: any) => fail(HINTS[code] ?? clean((await json(res).catch(() => ({}))).error ?? `The server replied ${code}.`));
 
-export const run = (query: string, asJson: boolean) => stream('/v1/runs', { query }, asJson);
+export async function run(query: string, asJson: boolean, follow = false) {
+  if (!follow) return stream('/v1/runs', { query }, asJson);
+  const { code, res } = await call('GET', '/v1/runs');
+  if (code !== 200) return refused(code, res);
+  const last = (await json(res)).runs[0];
+  if (!last) return fail('There is no earlier run to follow up on.');
+  return stream('/v1/runs', { query, continue: last.id }, asJson);
+}
 export const approve = (id: string, asJson: boolean) =>
   /^[0-9a-f]{16}$/.test(id) ? stream(`/v1/runs/${id}/approve`, {}, asJson) : fail('A run ID has 16 letters and digits. "contagents runs" lists them.');
 

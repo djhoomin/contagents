@@ -19,6 +19,7 @@ export function openDb(file: string) {
     CREATE TABLE IF NOT EXISTS plans (key TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
   `);
   // Images from before expiry have no build time, so 0 marks them as old and they are rebuilt once.
+  if (!(db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).some((c) => c.name === 'session')) db.exec('ALTER TABLE runs ADD COLUMN session TEXT');
   if (!(db.prepare('PRAGMA table_info(images)').all() as { name: string }[]).some((c) => c.name === 'built')) db.exec('ALTER TABLE images ADD COLUMN built INTEGER NOT NULL DEFAULT 0');
   return db;
 }
