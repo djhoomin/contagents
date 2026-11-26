@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 
-export type ImageRow = { fingerprint: string; packages: string; ref: string; hot: number; uses: number; last_used: number };
+export type ImageRow = { fingerprint: string; packages: string; ref: string; hot: number; uses: number; last_used: number; built: number };
 
 export function openDb(file: string) {
   const db = new DatabaseSync(file);
@@ -17,6 +17,8 @@ export function openDb(file: string) {
       run_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY (run_id, seq)) WITHOUT ROWID;
   `);
+  // Images from before expiry have no build time, so 0 marks them as old and they are rebuilt once.
+  if (!(db.prepare('PRAGMA table_info(images)').all() as { name: string }[]).some((c) => c.name === 'built')) db.exec('ALTER TABLE images ADD COLUMN built INTEGER NOT NULL DEFAULT 0');
   return db;
 }
 export type Db = ReturnType<typeof openDb>;

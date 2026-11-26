@@ -43,9 +43,14 @@ export class Images {
   get baseTag() { return `${baseRepo(this.config.instance)}:${this.base}`; }
   get repo() { return `127.0.0.1:${this.config.registryPort}/contagents`; }
 
-  async ensureBase() {
-    await docker(['build', '-q', '-t', this.baseTag, join(ROOT, 'image')], { timeout: 900_000 });
+  // The base installs unpinned apt packages, so an old base is rebuilt without the build cache to pick up their patches.
+  async ensureBase(now = Date.now()) {
+    const created = Date.parse(await quiet(['image', 'inspect', '-f', '{{.Created}}', this.baseTag]));
+    const stale = !!this.config.maxImageDays && created < now - this.config.maxImageDays * 86_400_000;
+    await docker(['build', '-q', ...(stale ? ['--no-cache'] : []), '-t', this.baseTag, join(ROOT, 'image')], { timeout: 900_000 });
   }
+
+  expired(row: ImageRow, now = Date.now()) { return !!this.config.maxImageDays && row.built < now - this.config.maxImageDays * 86_400_000; }
 
   // Package sets the planner may reuse, limited to what the caller holds.
   known(granted: string[]): string[][] {
@@ -77,7 +82,8 @@ export class Images {
 
   private async resolve(fp: string, packages: string[], catalogue: Record<string, Package>, emit: Emit): Promise<{ ref: string; cache: Cache }> {
     const row = this.db.prepare('SELECT * FROM images WHERE fingerprint = ?').get(fp) as ImageRow | undefined;
-    if (row) {
+    const expired = !!row && this.expired(row);
+    if (row && !expired) {
       if (await quiet(['image', 'inspect', '-f', 'ok', row.ref])) return { ref: row.ref, cache: 'hot' };
       emit({ type: 'image', stage: 'pulling', packages });
       try {
@@ -86,16 +92,24 @@ export class Images {
         return { ref: row.ref, cache: 'cold' };
       } catch (e) { console.error(`cold copy of ${fp} is unavailable, rebuilding: ${(e as Error).message}`); }
     }
-    emit({ type: 'image', stage: 'building', packages });
+    emit({ type: 'image', stage: 'building', packages, ...(expired && { expired: true }) });
     const tag = `${this.repo}:${fp}`;
-    await docker(['build', '-q', '--provenance=false', '-t', tag, '-'], { timeout: 900_000, input: dockerfile(this.baseTag, packages, catalogue) });
+    // Without the build cache, an expired image gets current apt and pip versions.
+    await docker(['build', '-q', '--provenance=false', '--no-cache', '-t', tag, '-'], { timeout: 900_000, input: dockerfile(this.baseTag, packages, catalogue) });
     await docker(['push', '-q', tag], { timeout: 600_000 });
     const digests = JSON.parse(await docker(['image', 'inspect', '-f', '{{json .RepoDigests}}', tag])) as string[];
     const ref = digests.find((d) => d.startsWith(`${this.repo}@`));
     if (!ref) throw new Error('the pushed image has no digest');
-    this.db.prepare(`INSERT INTO images VALUES (?, ?, ?, 1, 0, ?)
-      ON CONFLICT (fingerprint) DO UPDATE SET ref = excluded.ref, hot = 1, last_used = excluded.last_used`).run(fp, JSON.stringify(packages), ref, Date.now());
+    this.db.prepare(`INSERT INTO images (fingerprint, packages, ref, hot, uses, last_used, built) VALUES (?, ?, ?, 1, 0, ?, ?)
+      ON CONFLICT (fingerprint) DO UPDATE SET ref = excluded.ref, hot = 1, last_used = excluded.last_used, built = excluded.built`).run(fp, JSON.stringify(packages), ref, Date.now(), Date.now());
+    if (row && row.ref !== ref) await this.forget(row.ref);
     return { ref, cache: 'built' };
+  }
+
+  // Drops an image that a rebuild replaced. shortcut: its layers stay in the cold store until the next garbage collection, which runs when cleanup removes an image.
+  private async forget(ref: string) {
+    await quiet(['rmi', ref]);
+    await fetch(`http://127.0.0.1:${this.config.registryPort}/v2/contagents/manifests/${ref.split('@')[1]}`, { method: 'DELETE' }).catch(() => {});
   }
 
   // Every image is already in the cold store, so eviction only drops the local copy.

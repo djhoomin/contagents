@@ -1,11 +1,11 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { docker, quiet } from './docker.ts';
 import { configPath, home, secretNames } from './home.ts';
-import { baseFingerprint, baseRepo } from './images.ts';
+import { ROOT, baseFingerprint, baseRepo } from './images.ts';
 import { loadConfig, type Config } from './policy.ts';
 
-type Check = { ok: boolean; what: string; fix?: string };
+type Check = { ok: boolean; what: string; fix?: string; warn?: boolean };
 const linux = process.platform === 'linux';
 
 export async function checkDocker(): Promise<Check[]> {
@@ -39,6 +39,10 @@ export async function checkConfig(): Promise<Check[]> {
     const runtimes = Object.keys(JSON.parse(await docker(['info', '-f', '{{json .Runtimes}}']).catch(() => '{}')));
     out.push({ ok: runtimes.includes(c.runtime), what: `Docker has the ${c.runtime} runtime`, fix: 'Install gVisor as the README describes, or remove "runtime" from the config.' });
   }
+  const from = /^FROM (\S+)/m.exec(readFileSync(join(ROOT, 'image', 'Dockerfile'), 'utf8'))?.[1] ?? '';
+  const made = Date.parse(await quiet(['image', 'inspect', '-f', '{{.Created}}', from]));
+  if (c.maxImageDays && made) out.push({ ok: made >= Date.now() - c.maxImageDays * 86_400_000, warn: true, what: `the pinned base image is newer than ${c.maxImageDays} days`,
+    fix: 'Run "scripts/bump-base.sh" to pick up operating system patches, then restart the server.' });
   out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
   const secrets = join(home(), 'secrets.env'), names = secretNames(secrets);
   for (const f of [secrets, join(home(), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });
@@ -58,6 +62,6 @@ export async function checkConfig(): Promise<Check[]> {
 }
 
 export function report(checks: Check[]): boolean {
-  for (const c of checks) console.log(c.ok ? `✓ ${c.what}` : `✗ ${c.what}\n    ${c.fix}`);
-  return checks.every((c) => c.ok);
+  for (const c of checks) console.log(c.ok ? `✓ ${c.what}` : `${c.warn ? '!' : '✗'} ${c.what}\n    ${c.fix}`);
+  return checks.every((c) => c.ok || c.warn);
 }

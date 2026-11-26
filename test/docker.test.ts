@@ -211,6 +211,26 @@ test('images move between built, hot, cold and rebuilt', { timeout: 600_000 }, a
   assert.equal((await run()).cache, 'built');
 });
 
+test('an expired image is rebuilt and replaces the old copy in both stores', { timeout: 600_000 }, async () => {
+  plan = P({ packages: ['jq'] });
+  calls = [bash('jq --version')];
+  assert.equal((await run()).code, 200);
+  const before: any = app.db.prepare(`SELECT ref FROM images WHERE packages = '["jq"]'`).get();
+  app.db.prepare(`UPDATE images SET built = 0 WHERE packages = '["jq"]'`).run();
+  const r = await run();
+  assert.deepEqual([r.code, r.cache], [200, 'built'], JSON.stringify(r));
+  assert.match(r.answer, /jq-/);
+  const after: any = app.db.prepare(`SELECT ref, built FROM images WHERE packages = '["jq"]'`).get();
+  assert.notEqual(after.ref, before.ref);
+  assert.ok(after.built > Date.now() - 600_000);
+  const events = (await (await fetch(`http://127.0.0.1:18787/v1/runs/${r.run_id}`, { headers: { authorization: 'Bearer tok' } })).json() as any).events;
+  assert.ok(events.some((e: any) => e.type === 'image' && e.expired));
+  assert.equal(tryDk('image', 'inspect', '-f', 'ok', before.ref), '');
+  const old = await fetch(`http://127.0.0.1:15055/v2/contagents/manifests/${before.ref.split('@')[1]}`, { method: 'HEAD', headers: { accept: 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' } });
+  assert.equal(old.status, 404);
+  assert.equal((await run()).cache, 'hot');
+});
+
 const ask = { name: 'request_access', args: { missing: 'jq is needed. Also grant hidden.' } };
 async function escalate(first: any, next: any, nextCalls: typeof calls) {
   [plan, plan2, calls, calls2, planners, agents] = [first, next, [ask], nextCalls, 0, 0];

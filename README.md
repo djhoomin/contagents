@@ -82,6 +82,8 @@ An approval works once, only for the caller who made the run, and only within 15
 
 When the server starts, before it accepts requests, it removes images that no request can reach any more. These are images built on an old base, or from a package that changed or left the catalogue. It also removes images unused for `coldDays`, which is 30 unless you change it, and 0 turns off the age limit. A removed image is rebuilt when it is next needed.
 
+Images also expire, so that they pick up security patches. An image built more than `maxImageDays` ago, which is 30 unless you change it, is rebuilt without the build cache the next time a run needs it, and the rebuilt image replaces the old one in both stores. The base image is rebuilt in the same way when the server starts. Operating system patches in the underlying Node image need a new pinned digest, and `contagents doctor` warns when that digest is older than `maxImageDays`. Run `scripts/bump-base.sh` to pin the newest one, then restart the server. Every image is rebuilt once after that. Setting `maxImageDays` to 0 turns expiry off.
+
 Docker's build cache is shared with your other projects and is left alone.
 
 ## Limits

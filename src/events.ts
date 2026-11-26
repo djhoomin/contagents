@@ -2,7 +2,7 @@ import type { Plan } from './policy.ts';
 
 export type Event =
   | { type: 'planning' } | { type: 'planned'; plan: Plan; ms: number }
-  | { type: 'image'; stage: 'pulling' | 'building'; packages: string[] } | { type: 'image_ready'; cache: string; ms: number }
+  | { type: 'image'; stage: 'pulling' | 'building'; packages: string[]; expired?: boolean } | { type: 'image_ready'; cache: string; ms: number }
   | { type: 'agent_started' } | { type: 'thinking' } | { type: 'text'; delta: string }
   | { type: 'tool_started'; tool: string; args: string } | { type: 'tool_done'; tool: string; ok: boolean; ms: number }
   | { type: 'model_call'; phase: 'planner' | 'agent'; model: string; input: number; output: number; cost: number; ms: number }
