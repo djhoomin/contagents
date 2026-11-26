@@ -8,6 +8,7 @@ import { Images } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
 import { Denied, NeedsAccess, additions, authenticate, dataFlow, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
 import { Runner } from './runner.ts';
+import { exporter } from './telemetry.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
@@ -19,6 +20,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   const db = openDb(join(dir, 'state', 'contagents.db'));
   const images = new Images(boot, db);
   const runner = new Runner(boot);
+  const telemetry = boot.telemetry && exporter(boot.telemetry, join(dir, 'secrets.env'));
   let active = 0, ready = false;
 
   const cleanup = () => {
@@ -46,6 +48,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
       const body = { ...result, ...(approved && { approved_from: approved.from }), ...(retry && code === 200 && { escalated: true, first_plan: retry.first, missing: retry.missing }) };
       db.prepare('UPDATE runs SET plan = ?, image = ?, cache = ?, status = ?, detail = ?, ms = ? WHERE id = ?')
         .run(audit.plan ? JSON.stringify(audit.plan) : null, audit.image ?? null, audit.cache ?? null, status, JSON.stringify(body), Date.now() - began, id);
+      if (telemetry) telemetry({ id, principal, query, status, at: began, end: Date.now(), plan: audit.plan, cache: audit.cache, answer: (result as any).answer, error: (result as any).error },
+        (db.prepare('SELECT at, data FROM events WHERE run_id = ? ORDER BY seq').all(id) as any[]).map((e) => ({ at: e.at, ...JSON.parse(e.data) })));
       return { code, body: { run_id: id, status, ...body } };
     };
     db.prepare('INSERT INTO runs (id, at, principal, query, status) VALUES (?, ?, ?, ?, ?)').run(id, began, principal, query, 'running');

@@ -11,6 +11,7 @@ import { plist, unit } from '../src/service.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
+import { toSpans } from '../src/telemetry.ts';
 import { Denied, NeedsAccess, additions, authenticate, dataFlow, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
 
@@ -215,4 +216,26 @@ test('service files escape unusual paths', () => {
   assert.ok(p.includes('<string>/a &amp; &lt;b&gt;</string>') && p.includes('<string>/x&amp;y</string>'));
   const u = unit(['/a b/$n"%'], { PATH: '/x "y"%' });
   assert.ok(u.includes('ExecStart="/a b/$$n\\"%%"') && u.includes('Environment="PATH=/x \\"y\\"%%"'));
+});
+
+test('traces keep private content out unless it is turned on', () => {
+  const run = { id: 'r1', principal: 'me', query: 'SECRET QUERY', status: 'ok', at: 1000, end: 9000, answer: 'SECRET ANSWER', plan: { tools: ['bash'], packages: [], folders: { data: 'ro' }, services: {} } };
+  const events = [
+    { at: 1000, type: 'planning' }, { at: 1500, type: 'model_call', phase: 'planner', model: 'small', input: 10, output: 5, cost: 0.001, ms: 400 },
+    { at: 1600, type: 'planned', plan: run.plan, ms: 600 }, { at: 1700, type: 'image_ready', cache: 'hot', ms: 100 }, { at: 1800, type: 'agent_started' },
+    { at: 2000, type: 'tool_started', tool: 'bash', args: 'cat SECRET_FILE' }, { at: 2300, type: 'tool_done', tool: 'bash', ok: false, ms: 300 },
+    { at: 2400, type: 'broker', method: 'GET', url: 'https://x/SECRET_PATH', status: 200, note: '' },
+  ];
+  const quiet = JSON.stringify(toSpans(run, events, false));
+  assert.ok(!/SECRET/.test(quiet), quiet);
+  const spans = toSpans(run, events, true).resourceSpans[0].scopeSpans[0].spans as any[];
+  assert.match(JSON.stringify(spans), /SECRET QUERY.*|SECRET_FILE/);
+  const byName = Object.fromEntries(spans.map((s) => [s.name, s]));
+  assert.deepEqual(Object.keys(byName).sort(), ['agent', 'chat small', 'contagents.run', 'execute_tool bash', 'image', 'plan', 'service call']);
+  assert.equal(byName['chat small'].parentSpanId, byName.plan.spanId);
+  assert.equal(byName['execute_tool bash'].parentSpanId, byName.agent.spanId);
+  assert.equal(byName['execute_tool bash'].status.code, 2);
+  assert.equal(byName['contagents.run'].parentSpanId, '');
+  assert.equal(byName['chat small'].startTimeUnixNano, '1100000000');
+  assert.ok(spans.every((s) => s.traceId === spans[0].traceId));
 });

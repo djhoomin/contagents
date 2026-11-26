@@ -62,6 +62,16 @@ Everything stays in `state/contagents.db` on this machine. It holds queries, ans
 
 Runs and their events are deleted after `retentionDays`, which is 90 unless you change it in `config.json`. Set it to 0 to keep everything. Cleanup happens when the server starts and once a day.
 
+### Exporting traces
+
+To send each run as an OpenTelemetry trace to Jaeger, Phoenix, Langfuse or another OTLP backend, add a `telemetry` block to the config and restart the server.
+
+```json
+"telemetry": { "url": "http://localhost:4318", "headers": { "authorization": "Basic ${LANGFUSE_AUTH}" }, "content": false }
+```
+
+Each run becomes one trace, with spans for planning, the image, the agent, every model call, every tool call and every service call. Model spans follow the OpenTelemetry GenAI conventions for model names and token counts, and cost is in `contagents.cost_usd`. A header value can name a secret as `${NAME}`, and the server reads it from `secrets.env`. Export is off unless `url` is set. With `content` off, which is the default, queries, answers, tool arguments, service URLs and the agent's reasons stay on this machine. Export runs after the run finishes, so a slow or failing backend never delays an answer.
+
 ## API
 
 All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front before exposing them beyond one machine.

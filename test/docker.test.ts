@@ -16,10 +16,12 @@ const tryDk = (...a: string[]) => { try { return dk(...a); } catch { return ''; 
 
 // The fake model returns this plan to the planner, and runs these tool calls as the agent.
 // A second plan and second set of calls apply after an escalation.
+const traces: any[] = [];
 let plan: any, plan2: any, calls: { name: string; args: object }[] = [], calls2: typeof calls = [], planners = 0, agents = 0, hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
 const fake = createServer(async (req, res) => {
   let b = '';
   for await (const c of req) b += c;
+  if (req.url === '/otel/v1/traces') { traces.push(JSON.parse(b)); return res.end('{}'); }
   if (req.url!.startsWith('/svc')) {
     serviceAuth.push(`${req.method} ${req.url} ${req.headers.authorization}`);
     if (req.url === '/svc/ok/redirect') { res.writeHead(302, { location: '/svc/leaked' }); return res.end(); }
@@ -79,7 +81,7 @@ before(async () => {
   await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
   const host = `http://${process.env.TEST_HOST ?? 'host.docker.internal'}:${(fake.address() as AddressInfo).port}`;
   config = {
-    instance: 'test', runtime: process.env.CTA_TEST_RUNTIME, port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
+    instance: 'test', runtime: process.env.CTA_TEST_RUNTIME, telemetry: { url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/otel` }, port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
     models: { planner: { provider: 'fake', model: 'small' }, agent: { provider: 'fake', model: 'big' } },
     providers: { fake: { api: 'openai-completions', upstream: `${host}/v1`, keyEnv: 'MODEL_KEY' } },
     packages: { jq: { manager: 'apt', spec: 'jq', description: 'JSON' }, tree: { manager: 'apt', spec: 'tree', description: 'tree' } },
@@ -363,6 +365,19 @@ test('private data next to a writable external service waits for a person', asyn
   delete config.services.svc.external;
   config.roles.r.services.svc = [{ methods: ['GET'], pathPrefix: '/ok' }];
   save();
+});
+
+test('each run is exported as one trace without private content', async () => {
+  plan = P();
+  calls = [bash('echo PRIVATE-OUTPUT')];
+  traces.length = 0;
+  const r = await run('PRIVATE-QUERY');
+  // Exports finish after their runs, so an earlier test's trace can arrive here too.
+  const mine = () => traces.find((t) => JSON.stringify(t).includes(`"stringValue":"${r.run_id}"`));
+  await eventually(() => !!mine(), 'no trace arrived for this run');
+  const spans = mine().resourceSpans[0].scopeSpans[0].spans;
+  assert.ok(spans.some((s: any) => s.name === 'execute_tool bash') && spans.some((s: any) => s.name.startsWith('chat ')));
+  assert.ok(!/PRIVATE/.test(JSON.stringify(traces)));
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

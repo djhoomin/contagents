@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { safePath, under, type ServiceRule } from './token.ts';
+import type { Telemetry } from './telemetry.ts';
 
 export type Mode = 'ro' | 'rw';
 export type Package = { manager: 'apt' | 'pip' | 'npm'; spec: string; description: string };
@@ -19,7 +20,7 @@ export type Grants = {
 };
 export type Plan = Grants;
 export type Config = {
-  instance: string; runtime?: string; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number; coldDays: number; maxImageDays: number;
+  instance: string; runtime?: string; telemetry?: Telemetry; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number; coldDays: number; maxImageDays: number;
   models: { planner: ModelRef; agent: ModelRef };
   providers: Record<string, Provider>;
   packages: Record<string, Package>;
@@ -58,6 +59,9 @@ export function loadConfig(file: string): Config {
   };
   for (const key of ['providers', 'packages', 'folders', 'services', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
+  must(c.telemetry === undefined || (isObject(c.telemetry) && keysAre(c.telemetry, ['url', 'headers', 'content']) && typeof c.telemetry.url === 'string'
+    && /^https?:$/.test(URL.parse(c.telemetry.url)?.protocol ?? '') && (c.telemetry.headers === undefined || (isObject(c.telemetry.headers) && Object.values(c.telemetry.headers).every((v) => typeof v === 'string')))
+    && (c.telemetry.content === undefined || typeof c.telemetry.content === 'boolean')), 'telemetry needs an http or https url, string headers and a true or false content flag');
   must(c.runtime === undefined || (typeof c.runtime === 'string' && NAME.test(c.runtime)), 'runtime name is invalid');
   for (const key of ['port', 'registryPort', 'maxRuns', 'hotImages', 'runTimeoutMs'] as const) must(Number.isInteger(c[key]) && c[key] > 0, `${key} must be a positive integer`);
   for (const key of ['retentionDays', 'coldDays', 'maxImageDays'] as const) must(Number.isInteger(c[key]) && c[key] >= 0, `${key} must be a whole number of days, or 0 for no limit`);
