@@ -130,4 +130,4 @@ Without gVisor, containers share a kernel, so a kernel exploit would escape. gVi
 
 ## Tests
 
-`npm run test:unit` needs only Node. `npm test` also needs Docker, and it uses a fake model so it needs no key.
+`npm run test:unit` needs only Node. `npm test` also needs Docker, and it uses a fake model so it needs no key. It first runs `npm run check`, which type-checks the server, the broker, the tests and the dashboard script, so run `npm install` once to get TypeScript. TypeScript is only a development dependency, and Contagents itself still runs with no dependencies. The two pi extensions in `image/` are left out of the check, because their types come from pi inside the image.

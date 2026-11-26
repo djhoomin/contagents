@@ -65,7 +65,7 @@ test('a proposal lists only what it adds', () => {
   const first: Grants = { tools: ['read'], packages: [], folders: { data: 'ro', out: 'rw' }, services: { svc: [{ methods: ['GET', 'GET'], pathPrefix: '/a' }] } };
   assert.equal(additions(first, { ...first, folders: { data: 'ro', out: 'ro' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/a' }] } }), null);
   assert.deepEqual(additions(first, {
-    tools: ['read', 'bash'], packages: ['jq'], folders: { data: 'rw', out: 'rw', constructor: 'ro' },
+    tools: ['read', 'bash'], packages: ['jq'], folders: { data: 'rw', out: 'rw', constructor: 'ro' } as Grants['folders'],
     services: { svc: [{ methods: ['GET'], pathPrefix: '/a' }, { methods: ['POST'], pathPrefix: '/a' }], other: [{ methods: ['GET'], pathPrefix: '/' }] },
   }), {
     tools: ['bash'], packages: ['jq'], folders: { data: 'rw', constructor: 'ro' },

@@ -3,10 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
-  "bin": { "contagents": "src/cli.ts" },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "contagents": "src/cli.ts"
+  },
   "scripts": {
-    "test": "node --test test/unit.test.ts test/docker.test.ts",
+    "check": "tsc -p . && tsc -p web",
+    "test": "npm run check && node --test test/unit.test.ts test/docker.test.ts",
     "test:unit": "node --test test/unit.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
   }
 }

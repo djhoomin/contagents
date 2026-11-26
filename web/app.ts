@@ -87,7 +87,7 @@ function render(view: View): void {
     approval(view),
     view.status === 'ok' && view.id ? el('button', { type: 'button', class: 'secondary', onclick: () => setFollowUp(view) }, 'Ask a follow-up') : null,
     view.answer ? el('pre', { class: 'answer' }, view.answer) : r.error ? el('p', { class: 'answer error' }, r.error) : null,
-  ].filter(Boolean));
+  ].filter((part): part is HTMLElement => part !== null));
   box.hidden = false;
 }
 
