@@ -104,6 +104,18 @@ When the second plan adds a folder, a write mode or a service rule, or the first
 
 An approval works once, only for the caller who made the run, and only within 15 minutes. Policy is checked again first, so it can never exceed your grants. When `repeats_changes` is true, the first run could have changed data, and approving runs the query again from the start.
 
+## Pinned tools
+
+You can add your own tools as pi extensions. Write the tool as one TypeScript file that imports only `node:` built-ins and `typebox`, read it carefully, and run `contagents tools add <file>`. That copies it to `~/.contagents/tools/<sha256>/tool.ts` and prints a config entry like this one.
+
+```json
+"tools": { "echo_x": { "sha256": "9f2c...", "description": "Echoes text back.", "packages": [] } }
+```
+
+Paste it into `config.json` with a description in your own words, because the planner sees that description, and add the tool's name to a role's `tools`. The planner can then choose the tool like a built-in one. The runner mounts its folder read-only and loads it into pi, and `packages` lists catalogue packages the tool needs, which a plan must then include. If the file changes after you pinned it, plans that use the tool are refused with 403 until you pin the new version, and every other run keeps working.
+
+Review the code before you pin it. A pi extension runs with pi's full rights inside the container, so it can override a built-in tool, change other tools' inputs and results, and use any service the plan allows. The container and the broker stay the boundary. The design for tools that an agent writes and a person approves is in [docs/design/agent-written-tools.md](docs/design/agent-written-tools.md), and this is its first stage.
+
 ## Subfolders
 
 A plan can narrow a folder to a subfolder, such as `reports/2024`, when the query names one. A role can also grant just a subfolder, for example `"folders": { "reports/2024": "ro" }`. A subfolder plan is allowed when a granted folder or a wider granted subfolder covers it with the same or a stronger mode, and the agent then sees only that subfolder at `/work/reports/2024`. Contagents mounts it through a Docker volume with `volume-subpath`, so Docker itself resolves the path and refuses a symlink that leads out of the folder. A path segment must start with a letter or digit, so `..` and hidden folders cannot be named.

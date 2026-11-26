@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
-import { Denied, NeedsAccess, additions, authenticate, dataFlow, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
 
 const grants: Grants = {
@@ -44,9 +45,11 @@ test('planner replies are validated', () => {
 });
 
 test('the planner sees only granted catalogue entries', () => {
-  const c: any = { packages: { jq: { description: 'JSON' }, secretpkg: { description: 'x' } }, folders: { data: { description: 'd' }, out: { description: 'o' }, hr: { description: 'salaries' } }, services: { github: { description: 'g' } } };
-  const p = plannerPrompt(c, grants, [['jq']], 'hi');
+  const c: any = { packages: { jq: { description: 'JSON' }, secretpkg: { description: 'x' } }, folders: { data: { description: 'd' }, out: { description: 'o' }, hr: { description: 'salaries' } }, services: { github: { description: 'g' } },
+    tools: { xlsx_rows: { description: 'Read\nrows', packages: ['jq'] }, hidden_tool: { description: 'SECRET TOOL' }, broken: { description: 'BROKEN', problem: 'changed' } } };
+  const p = plannerPrompt(c, { ...grants, tools: [...grants.tools, 'xlsx_rows', 'broken'] }, [['jq']], 'hi');
   assert.ok(p.includes('jq') && !p.includes('secretpkg') && !p.includes('salaries') && !p.includes('bash":'));
+  assert.ok(p.includes('"xlsx_rows":"Read rows (needs packages jq)"') && !p.includes('SECRET TOOL') && !p.includes('BROKEN'), p);
 });
 
 test('private data next to a service that can send it out needs approval', () => {
@@ -171,6 +174,25 @@ test('config loading fails closed', () => {
   assert.throws(() => load({ roles: { r: { admin: true } } }), /unknown field/);
   assert.throws(() => load({ runtime: '--privileged' }), /runtime/);
   assert.equal(load({ runtime: 'runsc' }).runtime, 'runsc');
+  const source = 'export default function (pi: any) {}\n', sha = createHash('sha256').update(source).digest('hex');
+  mkdirSync(join(dir, 'conf/tools', sha), { recursive: true });
+  writeFileSync(join(dir, 'conf/tools', sha, 'tool.ts'), source);
+  const tool = (o: object = {}) => ({ tools: { my_tool: { sha256: sha, description: 'd', ...o } }, packages: { jq: { manager: 'apt', spec: 'jq', description: '' } } });
+  assert.throws(() => load({ tools: { bash: { sha256: sha, description: 'd' } } }), /reserved/);
+  assert.throws(() => load({ tools: { service_request: { sha256: sha, description: 'd' } } }), /reserved/);
+  assert.throws(() => load(tool({ sha256: 'abc' })), /sha256/);
+  assert.throws(() => load(tool({ packages: ['nope'] })), /known packages/);
+  assert.throws(() => load({ roles: { r: { tools: ['other_tool'] } } }), /unknown tool/);
+  const good = load({ ...tool({ packages: ['jq'] }), roles: { r: { tools: ['my_tool'] } } });
+  assert.equal(good.tools.my_tool.problem, undefined);
+  const plan = (tools: string[], packages: string[] = []) => ({ tools, packages, folders: {}, services: {} });
+  checkTools(plan(['my_tool'], ['jq']), good);
+  assert.throws(() => checkTools(plan(['my_tool']), good), /needs package "jq"/);
+  assert.match(load(tool({ sha256: 'f'.repeat(64) })).tools.my_tool.problem ?? '', /no file/);
+  writeFileSync(join(dir, 'conf/tools', sha, 'tool.ts'), source + '// changed\n');
+  const changed = load(tool());
+  assert.match(changed.tools.my_tool.problem ?? '', /pinned hash/);
+  assert.throws(() => checkTools(plan(['my_tool']), changed), Denied);
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);

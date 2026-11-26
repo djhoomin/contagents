@@ -8,6 +8,7 @@ const USAGE = `usage:
   contagents service <action>   run in the background (install, uninstall, status, logs)
   contagents run "<query>"      ask for something (--continue to follow up on your last run, --json for the full result)
   contagents approve <run-id>   allow the extra access a stopped run asked for
+  contagents tools add <file>   pin a reviewed tool by hash and print its config entry
   contagents runs               list your recent runs
   contagents show <run-id>      show what a run did (--json for everything)
   contagents token              make a token for another caller`;
@@ -60,6 +61,7 @@ try {
     console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
   } else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json, follow);
   else if (cmd === 'approve' && arg) await (await import('./client.ts')).approve(arg, json);
+  else if (cmd === 'tools' && arg === 'add' && args[2]) (await import('./tools.ts')).addTool(args[2]);
   else if (cmd === 'runs') await (await import('./client.ts')).runs();
   else if (cmd === 'show' && arg) await (await import('./client.ts')).show(arg, json);
   else if (cmd === 'help' || cmd === '--help' || cmd === '-h') console.log(USAGE);

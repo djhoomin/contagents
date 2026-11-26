@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -451,6 +452,36 @@ test('the broker receives only the secrets that providers and services name', ()
   assert.match(env, /SVC_KEY=real-service-key/);
   assert.ok(!env.includes('UNUSED_KEY'), env);
   assert.ok(!tryDk('inspect', '-f', '{{json .Args}}', `${PREFIX}-broker`).includes('real-'));
+});
+
+test('a pinned tool loads by hash and an edited file is refused', async () => {
+  const source = `import { Type } from "typebox";
+export default function (pi: any) {
+  pi.registerTool({ name: "echo_x", label: "Echo", description: "Echoes text.", parameters: Type.Object({ text: Type.String() }),
+    async execute(_id: string, p: { text: string }) { return { content: [{ type: "text", text: "echo " + p.text }], details: {} }; } });
+}
+`;
+  const sha = createHash('sha256').update(source).digest('hex');
+  mkdirSync(join(root, 'conf/tools', sha), { recursive: true });
+  writeFileSync(join(root, 'conf/tools', sha, 'tool.ts'), source);
+  if (tryDk('info', '-f', '{{json .SecurityOptions}}').includes('name=selinux')) execFileSync('chcon', ['-R', '-t', 'container_file_t', join(root, 'conf/tools')]);
+  config.tools = { echo_x: { sha256: sha, description: 'Echoes text back.' } };
+  config.roles.r.tools.push('echo_x');
+  save();
+  plan = P({ tools: ['echo_x'] });
+  calls = [{ name: 'echo_x', args: { text: 'hi' } }];
+  const r = await run();
+  assert.equal(r.code, 200, JSON.stringify(r));
+  assert.equal(r.answer, 'echo hi');
+  writeFileSync(join(root, 'conf/tools', sha, 'tool.ts'), source + '// changed\n');
+  const edited = await run();
+  assert.deepEqual([edited.code, edited.status], [403, 'denied'], JSON.stringify(edited));
+  plan = P();
+  calls = [];
+  assert.equal((await run()).code, 200); // other runs are unaffected
+  delete config.tools;
+  config.roles.r.tools = ['read', 'bash'];
+  save();
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

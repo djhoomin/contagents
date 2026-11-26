@@ -37,7 +37,12 @@ function inside(base: string, sub: string): string {
 // Shows only what the caller holds, so ungranted names never reach the model.
 export function plannerPrompt(c: Config, g: Grants, known: string[][], query: string, problem = '', retry?: { first: Plan; missing: string }, history = ''): string {
   const catalogue = {
-    tools: Object.fromEntries(TOOLS.filter((t) => g.tools.includes(t)).map((t) => [t, TOOL_HELP[t]])),
+    tools: Object.fromEntries([
+      ...TOOLS.filter((t) => g.tools.includes(t)).map((t) => [t, TOOL_HELP[t]]),
+      // A pinned tool shows its reviewed description, cut to one short line, and the packages it needs.
+      ...Object.entries(c.tools).filter(([t, tool]) => g.tools.includes(t) && !tool.problem)
+        .map(([t, tool]) => [t, `${tool.description.replace(/\s+/g, ' ').slice(0, 200)}${tool.packages?.length ? ` (needs packages ${tool.packages.join(', ')})` : ''}`]),
+    ]),
     packages: Object.fromEntries(pick(c.packages, g.packages).map(([n, p]) => [n, p.description])),
     folders: Object.fromEntries(Object.entries(g.folders).map(([key, mode]) => {
       const f = c.folders[folderOf(key)], sub = key.split('/').slice(1).join('/');

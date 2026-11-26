@@ -26,6 +26,8 @@ export type Config = {
   packages: Record<string, Package>;
   folders: Record<string, { path: string; description: string; private?: boolean }>;
   services: Record<string, Service>;
+  // Tools a person wrote or reviewed, pinned by the SHA-256 of tool.ts in tools/<sha256>/ next to the config. dir and problem are set by loadConfig.
+  tools: Record<string, { sha256: string; description: string; packages?: string[]; dir?: string; problem?: string }>;
   roles: Record<string, Partial<Grants>>;
   principals: Record<string, { tokenSha256: string; roles: string[] }>;
 };
@@ -33,6 +35,7 @@ export type Config = {
 export class Denied extends Error {}
 export class NeedsAccess extends Error {}
 export const TOOLS = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'];
+const RESERVED = [...TOOLS, 'service_request', 'request_access'];
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
 // Every name is also an object key, so lookups must ignore inherited properties.
@@ -59,9 +62,9 @@ export function loadConfig(file: string): Config {
   const raw = JSON.parse(readFileSync(file, 'utf8'));
   const c: Config = {
     instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
-    packages: {}, folders: {}, services: {}, ...raw,
+    packages: {}, folders: {}, services: {}, tools: {}, ...raw,
   };
-  for (const key of ['providers', 'packages', 'folders', 'services', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
+  for (const key of ['providers', 'packages', 'folders', 'services', 'tools', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
   must(c.telemetry === undefined || (isObject(c.telemetry) && keysAre(c.telemetry, ['url', 'headers', 'content']) && typeof c.telemetry.url === 'string'
     && /^https?:$/.test(URL.parse(c.telemetry.url)?.protocol ?? '') && (c.telemetry.headers === undefined || (isObject(c.telemetry.headers) && Object.values(c.telemetry.headers).every((v) => typeof v === 'string')))
@@ -83,6 +86,16 @@ export function loadConfig(file: string): Config {
     must(['apt', 'pip', 'npm'].includes(p.manager), `package ${n} has an unknown manager`);
     must(typeof p.spec === 'string' && /^[A-Za-z0-9@][A-Za-z0-9._@/+=:~-]*$/.test(p.spec), `package ${n} has an invalid spec`);
   }
+  // A tool whose file is missing or changed stays in the config but cannot be used, so one edited file does not stop every request.
+  for (const [n, t] of Object.entries(c.tools)) {
+    must(NAME.test(n) && !RESERVED.includes(n), `tool name "${n}" is invalid or reserved`);
+    must(isObject(t) && keysAre(t, ['sha256', 'description', 'packages']) && /^[0-9a-f]{64}$/.test(t.sha256) && typeof t.description === 'string'
+      && (t.packages === undefined || (strings(t.packages) && t.packages.every((p) => has(c.packages, p)))), `tool ${n} needs a sha256, a description and known packages`);
+    t.dir = resolve(dirname(file), 'tools', t.sha256);
+    const source = resolve(t.dir, 'tool.ts');
+    if (!existsSync(source)) t.problem = `tool ${n} has no file at ${source}`;
+    else if (createHash('sha256').update(readFileSync(source)).digest('hex') !== t.sha256) t.problem = `tool ${n} does not match its pinned hash`;
+  }
   for (const [n, s] of Object.entries(c.services)) {
     must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
     must(s.external === undefined || typeof s.external === 'boolean', `service ${n} has an external flag that is not true or false`);
@@ -103,7 +116,7 @@ export function loadConfig(file: string): Config {
     must(isObject(r) && keysAre(r, ['tools', 'packages', 'folders', 'services']), `role ${n} has an unknown field`);
     const g = normalise(r);
     must(g, `role ${n} is malformed`);
-    for (const t of g.tools) must(TOOLS.includes(t), `role ${n} names unknown tool ${t}`);
+    for (const t of g.tools) must(TOOLS.includes(t) || has(c.tools, t), `role ${n} names unknown tool ${t}`);
     for (const p of g.packages) must(has(c.packages, p), `role ${n} names unknown package ${p}`);
     for (const f of Object.keys(g.folders)) must(has(c.folders, folderOf(f)), `role ${n} names unknown folder ${f}`);
     for (const s of Object.keys(g.services)) must(has(c.services, s), `role ${n} names unknown service ${s}`);
@@ -155,6 +168,15 @@ export function authorize(plan: Plan, g: Grants): void {
   for (const [s, rules] of Object.entries(plan.services)) for (const r of rules) for (const m of r.methods)
     if (!has(g.services, s) || !g.services[s].some((x) => x.methods.includes(m) && under(r.pathPrefix, x.pathPrefix)))
       throw new Denied(`service "${s}" ${m} ${r.pathPrefix} is not granted`);
+}
+
+// A pinned tool is usable only while its file matches the hash, and it brings the packages it was reviewed with.
+export function checkTools(plan: Plan, c: Config): void {
+  for (const t of plan.tools) {
+    if (!has(c.tools, t)) continue;
+    if (c.tools[t].problem) throw new Denied(c.tools[t].problem!);
+    for (const p of c.tools[t].packages ?? []) if (!plan.packages.includes(p)) throw new Denied(`tool "${t}" needs package "${p}" in the plan`);
+  }
 }
 
 // A rerun must not repeat a change the first run may have made.

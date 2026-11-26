@@ -17,7 +17,7 @@ const HARDEN = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-pr
 export type Outcome = { answer: string } | { missing: string };
 
 export class Runner {
-  rootless = false;
+  rootless = false; selinux = false;
   config: Config; secret = randomBytes(32).toString('hex');
   constructor(config: Config) { this.config = config; }
 
@@ -30,6 +30,7 @@ export class Runner {
     if (process.getuid?.() === 0) throw new Error('refusing to run as root, because agents run with this user ID');
     const security = await docker(['info', '-f', '{{json .SecurityOptions}}']);
     this.rootless = security.includes('name=rootless');
+    this.selinux = security.includes('name=selinux');
     await this.sweep();
     const c = this.config;
     await this.startRegistry();
@@ -43,7 +44,7 @@ export class Runner {
     mkdirSync(brokerDir, { recursive: true });
     writeFileSync(join(brokerDir, 'broker.json'), JSON.stringify({ providers: c.providers, services: c.services }));
     // SELinux keeps containers out of files labelled for your home, so the broker's own config folder gets the container label.
-    if (security.includes('name=selinux')) execFileSync('chcon', ['-R', '-t', 'container_file_t', brokerDir]);
+    if (this.selinux) execFileSync('chcon', ['-R', '-t', 'container_file_t', brokerDir]);
     await docker(['build', '-q', '-t', 'contagents-broker', '-f', join(ROOT, 'broker/Dockerfile'), ROOT], { timeout: 600_000 });
     if (!(await quiet(['network', 'inspect', `${this.prefix}-egress`]))) await docker(['network', 'create', `${this.prefix}-egress`]);
     await docker(['run', '-d', '--name', this.broker, '--restart', 'unless-stopped', '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
@@ -105,7 +106,7 @@ export class Runner {
     if (volumes.length) await quiet(['volume', 'rm', '-f', ...volumes]);
   }
 
-  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; timeoutMs: number; signal: AbortSignal; agent: boolean; emit: Emit }): Promise<Outcome> {
+  async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; tools: Config['tools']; timeoutMs: number; signal: AbortSignal; agent: boolean; emit: Emit }): Promise<Outcome> {
     const name = `${this.prefix}-${o.id}`;
     const provider = this.config.providers[o.model.provider];
     // Reusing pi's built-in provider name keeps its model metadata for Claude.
@@ -117,6 +118,9 @@ export class Runner {
     const token = sign(this.secret, { run: o.id, ...o.model, services: o.plan.services, exp: Date.now() + o.timeoutMs + 30_000 });
     const hasServices = Object.keys(o.plan.services).length > 0;
     const tools = [...o.plan.tools, ...(hasServices ? ['service_request'] : []), ...(o.agent ? ['request_access'] : [])];
+    // A pinned tool is mounted read-only from its hash folder and loaded as a pi extension. The container stays the boundary, because an extension runs with pi's rights.
+    const pinned = o.plan.tools.filter((t) => Object.hasOwn(o.tools, t)).map((t) => o.tools[t]);
+    if (this.selinux) for (const t of pinned) execFileSync('chcon', ['-R', '-t', 'container_file_t', t.dir!]);
     // In rootless Docker, container root is you on the host. Docker's VM on macOS shows shared files as owned by root, and gVisor enforces that owner.
     // Either way agents run as container root with no capabilities, and their writes land as you.
     const asRoot = this.rootless || (!!this.config.runtime && process.platform === 'darwin');
@@ -136,11 +140,13 @@ export class Runner {
         '--user', `${uid}:${gid}`, '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--pids-limit', '256', '--log-driver', 'none',
         '--tmpfs', '/tmp:size=512m,mode=1777', '--tmpfs', `/home/agent:size=128m,uid=${uid},gid=${gid},mode=700`,
         ...folders.flatMap((f) => ['--mount', `${f.sub ? `type=volume,src=${f.volume},volume-subpath=${f.sub}` : `type=bind,src=${f.base}`},dst=/work/${f.key}${f.mode === 'ro' ? ',readonly' : ''}`]),
+        ...pinned.flatMap((t) => ['--mount', `type=bind,src=${t.dir},dst=/opt/tools/${t.sha256},readonly`]),
         '-e', 'CTA_TOKEN', '-e', 'CTA_MODELS_JSON', o.image,
         '--mode', 'rpc', '--no-session', '-ne', '-ns', '-np', '-nc', '-na', '--no-mcp', '--offline',
         '--model', `${piProvider}/${o.model.model}`, ...(tools.length ? ['--tools', tools.join(',')] : ['--no-tools']),
         ...(hasServices ? ['-e', '/opt/contagents/service.ts'] : []),
         ...(o.agent ? ['-e', '/opt/contagents/access.ts'] : []),
+        ...pinned.flatMap((t) => ['-e', `/opt/tools/${t.sha256}/tool.ts`]),
       ], { env: { CTA_TOKEN: token, CTA_MODELS_JSON: JSON.stringify(models) } });
       signal.throwIfAborted();
       return await converse(name, o.prompt, signal, o.agent, o.emit);
