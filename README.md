@@ -86,7 +86,7 @@ Docker's build cache is shared with your other projects and is left alone.
 
 ## Limits
 
-Without gVisor, containers share a kernel, so a kernel exploit would escape. gVisor narrows this to a gVisor bug. The router can control Docker, which makes it equivalent to root on its host. An agent with private data and a writable service can move data between them within the caller's grants. `FUTURE.md` lists the deferred work.
+Without gVisor, containers share a kernel, so a kernel exploit would escape. gVisor narrows this to a gVisor bug. The router can control Docker, which makes it equivalent to root on its host. An agent with private data and a writable service can move data between them within the caller's grants. The [GitHub issues](https://github.com/djhoomin/contagents/issues) list the deferred work.
 
 ## Tests
 
