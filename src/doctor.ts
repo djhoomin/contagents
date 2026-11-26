@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { docker, quiet } from './docker.ts';
@@ -24,8 +25,6 @@ export async function checkDocker(): Promise<Check[]> {
   if (!info.ServerVersion) return [...out, { ok: false, what: 'Docker is reachable', fix: linux ? 'Run "sudo systemctl start docker", and check that you may use Docker.' : 'Start Docker Desktop, or run "colima start".' }];
   out.push({ ok: parseInt(info.ServerVersion) >= 28, what: `Docker ${info.ServerVersion}`, fix: 'Update Docker to 28 or newer, which isolated networks need.' });
   const security = (info.SecurityOptions ?? []).join(' ');
-  out.push({ ok: !security.includes('name=rootless'), what: 'Docker is not rootless', fix: 'Use rootful Docker. Rootless Docker maps user IDs, so agents cannot use your folders.' });
-  out.push({ ok: !security.includes('name=selinux'), what: 'Docker does not enforce SELinux labels', fix: 'SELinux blocks the folder mounts, and Contagents does not label folders for it yet.' });
   return out;
 }
 
@@ -52,10 +51,17 @@ export async function checkConfig(): Promise<Check[]> {
   for (const n of new Set(needed)) out.push({ ok: names.has(n), what: `${n} is set`, fix: `Add ${n}=... to ${secrets}, with no quotes.` });
   const base = `${baseRepo(c.instance)}:${baseFingerprint()}`;
   const haveBase = !!(await quiet(['image', 'inspect', '-f', 'ok', base]));
+  const security = await quiet(['info', '-f', '{{json .SecurityOptions}}']), rootless = security.includes('name=rootless');
   for (const [n, f] of Object.entries(c.folders)) {
+    // Your folders are never relabelled for you, because the label also changes what other programs on this machine may do with them.
+    if (security.includes('name=selinux')) {
+      const label = await new Promise<string>((ok) => execFile('stat', ['-c', '%C', f.path], (e, out) => ok(e ? '' : out)));
+      out.push({ ok: label.includes(':container_file_t:'), what: `folder ${n} is labelled for containers`,
+        fix: `SELinux keeps containers out of it. Run "chcon -R -t container_file_t ${f.path}". To keep the label after a relabel, also add it with "semanage fcontext".` });
+    }
     if (!haveBase) { out.push({ ok: true, what: `folder ${n} (container check waits for the first serve)` }); continue; }
     const expected = readdirSync(f.path).length;
-    const seen = await docker(['run', '--rm', '--network', 'none', '--user', `${process.getuid!()}:${process.getgid!()}`, '--mount', `type=bind,src=${f.path},dst=/x,readonly`, '--entrypoint', 'sh', base, '-c', 'ls -A /x | wc -l']).catch(() => '');
+    const seen = await docker(['run', '--rm', '--network', 'none', '--user', rootless ? '0:0' : `${process.getuid!()}:${process.getgid!()}`, '--mount', `type=bind,src=${f.path},dst=/x,readonly`, '--entrypoint', 'sh', base, '-c', 'ls -A /x | wc -l']).catch(() => '');
     out.push({ ok: seen !== '' && (Number(seen) > 0) === expected > 0, what: `containers can see folder ${n}`, fix: `Docker cannot see ${f.path}. Colima and Docker Desktop share your home folder, so move it there.` });
   }
   return out;

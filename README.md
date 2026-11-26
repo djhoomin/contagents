@@ -10,7 +10,7 @@ Contagents takes a query and a credential, works out the least access the job ne
 
 ## Set up
 
-You need Node 24 or newer and Docker 28 or newer, on macOS or Linux. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and SELinux-enforcing Docker are not supported yet.
+You need Node 24 or newer and Docker 28 or newer, on macOS or Linux. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and Docker with SELinux enforcement also work, as described under [Rootless Docker and SELinux](#rootless-docker-and-selinux).
 
 ```sh
 ./install.sh
@@ -53,6 +53,14 @@ docker:
 ```
 
 Then add `"runtime": "runsc"` to `~/.contagents/config.json` and restart the server with `contagents service install`. On macOS, agents run as root inside the sandbox with every capability dropped, because the VM shows shared files as owned by root and gVisor enforces that owner. Files they write still belong to you on the Mac. Docker Desktop has not been tested with gVisor.
+
+## Rootless Docker and SELinux
+
+With rootless Docker, root inside a container is your own user on the host, so agents run as container root with every capability dropped, and their files still belong to you. Contagents detects rootless Docker by itself. Containers in rootless mode cannot reach services on the host's loopback address, so a local model server needs an address on another interface. gVisor together with rootless Docker has not been tested.
+
+When Docker enforces SELinux labels, containers cannot read files labelled for your home folder. Contagents labels its own broker config for containers, and leaves your folders alone, because a label also changes what other programs may do with them. `contagents doctor` checks each granted folder and prints the command to run, which is `chcon -R -t container_file_t <folder>`. New files inherit the label, but files moved in from elsewhere keep their old one, so run the command again after moving files in, or make the label permanent with `semanage fcontext` and `restorecon`. Agents still run confined as `container_t`.
+
+Both setups pass the full test suite, rootless Docker on Ubuntu 24.04 and SELinux on Fedora 44.
 
 ## Watching runs
 

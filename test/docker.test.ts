@@ -92,6 +92,8 @@ before(async () => {
     principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] }, other: { tokenSha256: hashToken('tok2'), roles: ['r'] } },
   };
   save();
+  // The test folders stand in for folders a person has labelled, as doctor asks on SELinux hosts.
+  if (tryDk('info', '-f', '{{json .SecurityOptions}}').includes('name=selinux')) execFileSync('chcon', ['-R', '-t', 'container_file_t', root]);
   app = await startServer(file);
 }, { timeout: 600_000 });
 after(async () => { await app?.stop(); fake.closeAllConnections(); fake.close(); wipe(); });

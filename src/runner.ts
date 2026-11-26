@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ const HARDEN = ['--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-pr
 export type Outcome = { answer: string } | { missing: string };
 
 export class Runner {
+  rootless = false;
   config: Config; secret = randomBytes(32).toString('hex');
   constructor(config: Config) { this.config = config; }
 
@@ -26,6 +27,8 @@ export class Runner {
 
   async start(stateDir: string, secretsFile: string | null) {
     if (process.getuid?.() === 0) throw new Error('refusing to run as root, because agents run with this user ID');
+    const security = await docker(['info', '-f', '{{json .SecurityOptions}}']);
+    this.rootless = security.includes('name=rootless');
     await this.sweep();
     const c = this.config;
     await this.startRegistry();
@@ -34,6 +37,8 @@ export class Runner {
     const brokerDir = join(stateDir, 'broker');
     mkdirSync(brokerDir, { recursive: true });
     writeFileSync(join(brokerDir, 'broker.json'), JSON.stringify({ providers: c.providers, services: c.services }));
+    // SELinux keeps containers out of files labelled for your home, so the broker's own config folder gets the container label.
+    if (security.includes('name=selinux')) execFileSync('chcon', ['-R', '-t', 'container_file_t', brokerDir]);
     await docker(['build', '-q', '-t', 'contagents-broker', '-f', join(ROOT, 'broker/Dockerfile'), ROOT], { timeout: 600_000 });
     if (!(await quiet(['network', 'inspect', `${this.prefix}-egress`]))) await docker(['network', 'create', `${this.prefix}-egress`]);
     await docker(['run', '-d', '--name', this.broker, '--restart', 'unless-stopped', '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
@@ -107,8 +112,9 @@ export class Runner {
     const token = sign(this.secret, { run: o.id, ...o.model, services: o.plan.services, exp: Date.now() + o.timeoutMs + 30_000 });
     const hasServices = Object.keys(o.plan.services).length > 0;
     const tools = [...o.plan.tools, ...(hasServices ? ['service_request'] : []), ...(o.agent ? ['request_access'] : [])];
-    // Docker's VM on macOS shows shared files as owned by root, and gVisor enforces that owner. Writes still land as you.
-    const asRoot = !!this.config.runtime && process.platform === 'darwin';
+    // In rootless Docker, container root is you on the host. Docker's VM on macOS shows shared files as owned by root, and gVisor enforces that owner.
+    // Either way agents run as container root with no capabilities, and their writes land as you.
+    const asRoot = this.rootless || (!!this.config.runtime && process.platform === 'darwin');
     const uid = asRoot ? 0 : process.getuid!(), gid = asRoot ? 0 : process.getgid!();
     const signal = AbortSignal.any([o.signal, AbortSignal.timeout(o.timeoutMs)]);
     // A subfolder is mounted through a volume, because Docker then resolves the subpath itself and refuses symlinks that leave the folder.
