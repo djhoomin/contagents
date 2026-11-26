@@ -11,7 +11,7 @@ import { plist, unit } from '../src/service.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
-import { Denied, NeedsAccess, additions, authenticate, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, dataFlow, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
 import { sign, verify } from '../src/token.ts';
 
 const grants: Grants = {
@@ -46,6 +46,18 @@ test('the planner sees only granted catalogue entries', () => {
   const c: any = { packages: { jq: { description: 'JSON' }, secretpkg: { description: 'x' } }, folders: { data: { description: 'd' }, out: { description: 'o' }, hr: { description: 'salaries' } }, services: { github: { description: 'g' } } };
   const p = plannerPrompt(c, grants, [['jq']], 'hi');
   assert.ok(p.includes('jq') && !p.includes('secretpkg') && !p.includes('salaries') && !p.includes('bash":'));
+});
+
+test('private data next to a service that can send it out needs approval', () => {
+  const c: any = { folders: { data: { path: '/d', description: '' }, open: { path: '/o', description: '', private: false } }, services: { gh: {}, local: { external: false } } };
+  const post = [{ methods: ['GET', 'POST'], pathPrefix: '/x' }], get = [{ methods: ['GET'], pathPrefix: '/x' }];
+  const plan = (folders: object, services: object) => ({ tools: [], packages: [], folders, services }) as any;
+  assert.deepEqual(dataFlow(plan({ data: 'ro' }, { gh: post }), c), plan({ data: 'ro' }, { gh: post }));
+  assert.equal(dataFlow(plan({ data: 'ro' }, { gh: get }), c), null);
+  assert.equal(dataFlow(plan({ open: 'rw' }, { gh: post }), c), null);
+  assert.equal(dataFlow(plan({ data: 'rw' }, { local: post }), c), null);
+  assert.equal(dataFlow(plan({}, { gh: post }), c), null);
+  assert.deepEqual(dataFlow(plan({ data: 'ro', open: 'ro' }, { gh: post, local: post }), c), plan({ data: 'ro' }, { gh: post }));
 });
 
 test('a proposal lists only what it adds', () => {

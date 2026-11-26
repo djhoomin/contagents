@@ -6,7 +6,7 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { Denied, NeedsAccess, additions, authenticate, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, dataFlow, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
 import { Runner } from './runner.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
@@ -82,7 +82,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
           authorize(plan, grantsFor(now, principal));
           return now;
         };
-        const { packages } = check();
+        const current = check(), { packages } = current;
         if (retry) try {
           if (!canEscalate(retry.first)) throw new NeedsAccess('the run could change data, so it is not repeated without approval');
           authorizeEscalation(retry.first, plan);
@@ -90,9 +90,12 @@ export async function startServer(configFile: string, log: (line: string) => voi
           const adds = additions(retry.first, plan);
           if (!(e instanceof NeedsAccess) || !adds) throw e;
           // A person approves the exact additions, because the reason for them may come from a hostile document.
-          return await finish(409, 'needs_access', { error: e.message, missing: retry.missing, plan: retry.first, proposed: plan, adds,
+          const flow = dataFlow(plan, current);
+          return await finish(409, 'needs_access', { error: e.message, missing: retry.missing, plan: retry.first, proposed: plan, adds, ...(flow && { flow }),
             ...(!canEscalate(retry.first) && { repeats_changes: true }), approve_within_ms: APPROVAL_MS });
         }
+        const flow = approved && !turn ? null : dataFlow(plan, current);
+        if (flow) return await finish(409, 'needs_access', { error: 'the plan pairs private data with a service that can send it out', plan, proposed: plan, flow, approve_within_ms: APPROVAL_MS });
         audit.plan = plan;
         emit({ type: 'planned', plan, ms: Date.now() - planStart, ...(cached && !turn && { cached }) });
         const imageStart = Date.now();

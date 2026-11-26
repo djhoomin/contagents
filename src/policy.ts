@@ -12,6 +12,7 @@ export type ModelRef = { provider: string; model: string };
 export type Service = {
   description: string; baseUrl: string; headers?: Record<string, string>;
   auth?: { header: string; prefix?: string; secretEnv: string };
+  external?: boolean;
 };
 export type Grants = {
   tools: string[]; packages: string[]; folders: Record<string, Mode>; services: Record<string, ServiceRule[]>;
@@ -22,7 +23,7 @@ export type Config = {
   models: { planner: ModelRef; agent: ModelRef };
   providers: Record<string, Provider>;
   packages: Record<string, Package>;
-  folders: Record<string, { path: string; description: string }>;
+  folders: Record<string, { path: string; description: string; private?: boolean }>;
   services: Record<string, Service>;
   roles: Record<string, Partial<Grants>>;
   principals: Record<string, { tokenSha256: string; roles: string[] }>;
@@ -74,7 +75,11 @@ export function loadConfig(file: string): Config {
     must(['apt', 'pip', 'npm'].includes(p.manager), `package ${n} has an unknown manager`);
     must(typeof p.spec === 'string' && /^[A-Za-z0-9@][A-Za-z0-9._@/+=:~-]*$/.test(p.spec), `package ${n} has an invalid spec`);
   }
-  for (const [n, s] of Object.entries(c.services)) must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
+  for (const [n, s] of Object.entries(c.services)) {
+    must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
+    must(s.external === undefined || typeof s.external === 'boolean', `service ${n} has an external flag that is not true or false`);
+  }
+  for (const [n, f] of Object.entries(c.folders)) must(f.private === undefined || typeof f.private === 'boolean', `folder ${n} has a private flag that is not true or false`);
 
   // A symlink or a writable parent could redirect a mount, so both are refused.
   const seen: [string, string][] = [['the config folder', realpathSync(dirname(resolve(file)))]];
@@ -145,6 +150,16 @@ export function authorize(plan: Plan, g: Grants): void {
 // A rerun must not repeat a change the first run may have made.
 export const canEscalate = (first: Plan) =>
   Object.values(first.folders).every((m) => m === 'ro') && Object.values(first.services).flat().every((r) => r.methods.every((m) => m === 'GET'));
+
+// Private data next to a service that can send it out is the exfiltration path, so the pair needs a person's approval.
+// Folders are private and services external unless the config says otherwise. Returns the risky parts as a plan, or null.
+// shortcut: a GET can still carry data out in its URL, so block query strings for these runs if that matters.
+export function dataFlow(plan: Plan, c: Config): Plan | null {
+  const folders = Object.fromEntries(Object.entries(plan.folders).filter(([f]) => c.folders[f]?.private !== false));
+  const services = Object.fromEntries(Object.entries(plan.services)
+    .map(([s, rules]) => [s, c.services[s]?.external === false ? [] : rules.filter((r) => r.methods.some((m) => m !== 'GET'))] as const).filter(([, r]) => r.length));
+  return Object.keys(folders).length && Object.keys(services).length ? { tools: [], packages: [], folders, services } : null;
+}
 
 // What a second plan adds to the first, as a plan, or null when it adds nothing.
 export function additions(first: Plan, second: Plan): Plan | null {

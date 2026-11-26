@@ -78,6 +78,10 @@ When the second plan adds a folder, a write mode or a service rule, or the first
 
 An approval works once, only for the caller who made the run, and only within 15 minutes. Policy is checked again first, so it can never exceed your grants. When `repeats_changes` is true, the first run could have changed data, and approving runs the query again from the start.
 
+## Private data and outside services
+
+An agent that reads private files and can also write to an outside service could send those files out, for example because a document it read told it to. A plan that pairs the two therefore stops with `needs_access` and waits for approval, in the same way as missing access. The response lists the risky pair in `flow`, and the terminal shows it before asking. Every folder counts as private and every service as external, unless the config marks a folder with `"private": false` or a service with `"external": false`. Services limited to GET do not trigger the stop.
+
 ## Plan cache
 
 A repeated query reuses its plan for a day and skips the planner, and the progress shows "Reused a plan". The cache key covers the caller, the planner model, the caller's grants, the catalogue, the file types in granted folders and the exact query, so a change to any of them plans again. A cached plan is still checked against current policy before it runs. Only a plan whose run answered without extra access is kept, and a cached plan that later fails or escalates is dropped.

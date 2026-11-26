@@ -344,6 +344,27 @@ test('a plan is reused only after a clean answer and never past policy', async (
   assert.equal(planners, 1); // an escalated plan is not cached
 });
 
+test('private data next to a writable external service waits for a person', async () => {
+  config.roles.r.services.svc = [{ methods: ['GET', 'POST'], pathPrefix: '/ok' }];
+  save();
+  const risky = P({ folders: { ro: 'ro' }, services: { svc: [{ methods: ['POST'], pathPrefix: '/ok' }] } });
+  [plan, calls, agents] = [risky, [bash('cat ro/a.txt')], 0];
+  const stopped = await run();
+  assert.deepEqual([stopped.code, stopped.flow, agents], [409, P({ tools: [], folders: { ro: 'ro' }, services: risky.services }), 0], JSON.stringify(stopped));
+  const r = await approve(stopped.run_id);
+  assert.deepEqual([r.code, r.answer, agents], [200, 'readable', 1], JSON.stringify(r));
+  config.folders.ro.private = false;
+  save();
+  assert.equal((await run()).code, 200);
+  delete config.folders.ro.private;
+  config.services.svc.external = false;
+  save();
+  assert.equal((await run()).code, 200);
+  delete config.services.svc.external;
+  config.roles.r.services.svc = [{ methods: ['GET'], pathPrefix: '/ok' }];
+  save();
+});
+
 test('revoking a grant denies the next run even with a cached image', async () => {
   plan = P({ packages: ['jq'] });
   calls = [];
