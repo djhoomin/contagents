@@ -7,14 +7,15 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { BadToken, claimedIssuer, loginFinish, loginStart, redeem, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 type Approval = { from: string; plan: Plan; by: string };
-export type Start = (principal: string, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) => Promise<{ code: number; body: Record<string, any> }>;
+export type Start = (who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) => Promise<{ code: number; body: Record<string, any> }>;
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
 const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -43,7 +44,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
   };
   const daily = setInterval(cleanup, 86_400_000);
 
-  async function handle(id: string, principal: string, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string) {
+  async function handle(id: string, who: Who, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string) {
+    const principal = who.name;
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
     let seq = 0;
@@ -72,8 +74,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
     try {
       for (const turn of ['', '-e']) {
         const config = loadConfig(configFile);
-        if (!Object.hasOwn(config.principals, principal)) throw new Denied('this credential was revoked');
-        const grants = grantsFor(config, principal);
+        if (!known(config, who)) throw new Denied('this credential was revoked');
+        const grants = grantsFor(config, who);
         emit({ type: 'planning' });
         const planStart = Date.now();
         // An approved plan was planned and shown to the caller already, and is checked again below.
@@ -98,8 +100,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
 
         const check = () => { // policy is read again because it can change while a run is planned or built
           const now = loadConfig(configFile);
-          if (!Object.hasOwn(now.principals, principal)) throw new Denied('this credential was revoked');
-          authorize(plan, grantsFor(now, principal));
+          if (!known(now, who)) throw new Denied('this credential was revoked');
+          authorize(plan, grantsFor(now, who));
           checkTools(plan, now);
           return now;
         };
@@ -150,12 +152,19 @@ export async function startServer(configFile: string, log: (line: string) => voi
   }
 
   // Starts one run for the REST API and MCP alike. It answers 429 without a run ID when the server is full.
-  async function start(principal: string, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) {
+  async function start(who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) {
     if (active >= boot.maxRuns) return { code: 429, body: { error: 'too many active runs' } as Record<string, any> };
     const id = randomBytes(8).toString('hex');
     accepted(id);
     active++;
-    try { return await handle(id, principal, query, signal, emit, approved, session); } finally { active--; }
+    try { return await handle(id, who, query, signal, emit, approved, session); } finally { active--; }
+  }
+
+  // A JWT has two dots and a static token none. A bad JWT is just an invalid credential.
+  async function identify(token: string): Promise<Who | null> {
+    const config = loadConfig(configFile);
+    if (!claimedIssuer(token)) { const name = authenticate(config, token); return name ? { name } : null; }
+    try { return await verifyJwt(config.oidc, token); } catch (e) { if (e instanceof BadToken) return null; throw e; }
   }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -175,15 +184,43 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (!ready) return send(503, { error: 'the server is still starting' });
       if ((req.url ?? '').split('?')[0] === '/mcp') return await mcp(req, res, {
         port: boot.port, approvalMs: APPROVAL_MS, start, db,
-        authenticate: (token) => authenticate(loadConfig(configFile), token),
+        authenticate: identify,
       });
+      const url = new URL(req.url ?? '/', 'http://x'), redirect = `http://127.0.0.1:${boot.port}/v1/login/callback`;
+      // Sign-in needs no credential. GET /v1/login lists providers for the CLI and the page.
+      if (req.method === 'GET' && url.pathname === '/v1/login') return send(200, { providers: Object.fromEntries(Object.entries(loadConfig(configFile).oidc)
+        .map(([n, o]) => [n, { issuer: o.issuer, clientId: o.clientId, scopes: o.scopes ?? ['openid'], token: o.token ?? 'id' }])) });
+      const provider = req.method === 'GET' && /^\/v1\/login\/([a-z0-9][a-z0-9_-]{0,40})$/.exec(url.pathname)?.[1];
+      if (provider && provider !== 'callback') {
+        const oidc = loadConfig(configFile).oidc;
+        if (!Object.hasOwn(oidc, provider)) return send(404, { error: 'no such sign-in provider' });
+        res.writeHead(302, { location: await loginStart(provider, oidc[provider], redirect), 'cache-control': 'no-store' });
+        return res.end();
+      }
+      if (provider === 'callback') {
+        const [state, code] = [url.searchParams.get('state') ?? '', url.searchParams.get('code') ?? ''];
+        let to = '/#signin-failed';
+        if (state && code) try { to = `/#signin=${await loginFinish(loadConfig(configFile).oidc, state, code, redirect)}`; } catch (e) { if (!(e instanceof BadToken)) throw e; console.error(`sign-in refused: ${e.message}`); }
+        res.writeHead(302, { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        return res.end();
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/login/redeem') {
+        let body: any;
+        let text = '';
+        for await (const c of req) if ((text += c).length > 1000) return send(413, { error: 'body is over 1 KB' });
+        try { body = JSON.parse(text); } catch { /* handled below */ }
+        const token = typeof body?.ticket === 'string' ? redeem(body.ticket) : null;
+        return token ? send(200, { token }) : send(404, { error: 'the sign-in ticket is unknown or expired' });
+      }
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
-      const known = req.method === 'POST' ? req.url === '/v1/runs' || approve : req.method === 'GET' && (view || req.url === '/v1/runs');
-      if (!known) return send(404, { error: 'not found' });
+      const listed = req.method === 'POST' ? req.url === '/v1/runs' || approve : req.method === 'GET' && (view || req.url === '/v1/runs');
+      if (!listed) return send(404, { error: 'not found' });
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
-      const principal = token && authenticate(loadConfig(configFile), token);
-      if (!principal) return send(401, { error: 'invalid credential' });
+      const who = token ? await identify(token) : null;
+      if (!who) return send(401, { error: 'invalid credential' });
+      if (!known(loadConfig(configFile), who)) return send(403, { error: 'none of your groups has a role here' });
+      const principal = who.name;
       const mine = JSON.stringify(owned(loadConfig(configFile), principal));
       if (req.method === 'GET') { // a caller sees only its own runs and those of the agents it owns
         const rows = (view
@@ -202,10 +239,10 @@ export async function startServer(configFile: string, log: (line: string) => voi
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const c of req) { if ((size += c.length) > 65_536) return send(413, { error: 'body is over 64 KB' }); chunks.push(c); }
-      let query: unknown, approved: Approval | undefined, session: string | undefined, runAs = principal;
+      let query: unknown, approved: Approval | undefined, session: string | undefined, runAs = who;
       if (approve) {
         // An agent can be talked into approving by the document that caused the request, so only its owner may approve.
-        if (loadConfig(configFile).principals[principal].owner) return send(403, { error: 'an agent cannot approve access, so ask the person who owns it' });
+        if (!who.oidc && loadConfig(configFile).principals[principal].owner) return send(403, { error: 'an agent cannot approve access, so ask the person who owns it' });
         if (active >= boot.maxRuns) return send(429, { error: 'too many active runs' });
         const row = db.prepare("SELECT principal, query, detail, at, ms, session FROM runs WHERE id = ? AND principal IN (SELECT value FROM json_each(?)) AND status = 'needs_access'").get(approve, mine) as any;
         const proposed = row && JSON.parse(row.detail ?? '{}').proposed;
@@ -213,7 +250,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
         if (Date.now() - row.at - row.ms > APPROVAL_MS) return send(410, { error: 'the approval expired, so run the query again' });
         // An approval works once, even when two arrive together.
         if (!db.prepare("UPDATE runs SET status = 'approved' WHERE id = ? AND status = 'needs_access'").run(approve).changes) return send(409, { error: 'this access was already approved' });
-        [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? undefined, row.principal];
+        [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? undefined, row.principal === principal ? who : { name: row.principal }];
       } else {
         let body: any;
         try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { /* handled below */ }

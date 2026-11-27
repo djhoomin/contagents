@@ -6,7 +6,7 @@ type Result = { error?: string; answer?: string; proposed?: Plan; adds?: Plan; f
 type View = { id: string; principal?: string; query: string; status: string; at: number; ms?: number; finished?: number; plan?: Plan; cache?: string; events: RunEvent[]; answer?: string; result?: Result | null };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const KEY = 'contagents-token';
+const KEY = 'contagents-token', AFTER = 'contagents-after';
 let token = '';
 try { token = sessionStorage.getItem(KEY) || ''; } catch { /* storage can be blocked */ }
 let selected = '', poll = 0, live = false, followUp: { id: string; query: string } | null = null;
@@ -193,6 +193,31 @@ function openLinkedRun(): void {
 }
 window.addEventListener('hashchange', openLinkedRun);
 
+// Providers on the server sign in through the browser. The page keeps a linked run across the round trip.
+async function listProviders(): Promise<void> {
+  const r = await fetch('/v1/login').catch(() => null);
+  const names = r?.ok ? Object.keys((await r.json()).providers ?? {}) : [];
+  const keep = () => { try { sessionStorage.setItem(AFTER, location.hash); } catch { /* the link is lost */ } };
+  $('providers').replaceChildren(...names.map((n) => el('a', { class: 'button', href: `/v1/login/${encodeURIComponent(n)}`, onclick: keep }, `Sign in with ${n}`)));
+  $('providers').hidden = !names.length;
+}
+
+// The sign-in callback returns a one-time ticket in the hash, which is traded here for the token so the token never sits in a URL.
+async function redeemTicket(): Promise<boolean> {
+  const ticket = /^#signin=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
+  if (!ticket && location.hash !== '#signin-failed') return false;
+  let after = '';
+  try { after = sessionStorage.getItem(AFTER) || ''; sessionStorage.removeItem(AFTER); } catch { /* no linked run */ }
+  history.replaceState(null, '', location.pathname + after);
+  const r = ticket ? await fetch('/v1/login/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) }).catch(() => null) : null;
+  const j: { token?: string } = r?.ok ? await r.json().catch(() => ({})) : {};
+  if (typeof j.token !== 'string') { signOut('The sign-in was refused or expired. Try again.'); return true; }
+  token = j.token;
+  try { sessionStorage.setItem(KEY, token); } catch { /* the token lasts until reload */ }
+  signIn();
+  return true;
+}
+
 $('signin').addEventListener('submit', (e) => {
   e.preventDefault();
   token = $<HTMLInputElement>('token').value.trim();
@@ -211,4 +236,5 @@ $('ask').addEventListener('submit', (e) => {
   setFollowUp(null);
 });
 setInterval(() => { if (token && !document.hidden) loadRuns().catch(() => {}); }, 10_000);
-if (token) signIn(); else signOut();
+void listProviders();
+void redeemTicket().then((done) => { if (!done) { if (token) signIn(); else signOut(); } });

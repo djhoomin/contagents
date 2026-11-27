@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as signWith, type KeyObject } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,8 @@ import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, type Grants } from '../src/policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
+import { BadToken, checkJwt, claimValues } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 
 const grants: Grants = {
@@ -201,6 +202,59 @@ test('config loading fails closed', () => {
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);
+  const sso = (o: object) => load({ roles: { r: {}, s: {} }, oidc: { kc: { issuer: 'https://id.example', clientId: 'cli', roles: { analysts: ['r'] }, ...o } } });
+  const withSso = sso({});
+  assert.deepEqual(rolesOf(withSso, { name: 'kc:1', oidc: { issuer: 'kc', values: ['analysts', 'other'] } }), ['r']);
+  assert.ok(!known(withSso, { name: 'kc:1', oidc: { issuer: 'kc', values: ['other'] } }));
+  assert.ok(!known(sso({ roles: {} }), { name: 'kc:1', oidc: { issuer: 'kc', values: ['analysts'] } }), 'removing a mapping removes the access');
+  assert.throws(() => sso({ issuer: 'http://id.example' }), /https issuer/);
+  sso({ issuer: 'http://127.0.0.1:9' });
+  assert.throws(() => sso({ roles: { analysts: ['nope'] } }), /unknown role/);
+  assert.throws(() => sso({ algorithms: ['HS256'] }), /valid optional fields/);
+  assert.throws(() => sso({ extra: 1 }), /valid optional fields/);
+});
+
+test('a JWT is refused for every header and claim fault', () => {
+  const o: Oidc = { issuer: 'https://id.example', clientId: 'cli', roles: {}, algorithms: ['RS256', 'ES256', 'EdDSA'] };
+  const pair = (type: any, opts: object = {}) => { const k = generateKeyPairSync(type, opts) as { publicKey: KeyObject; privateKey: KeyObject }; return k; };
+  const rsa = pair('rsa', { modulusLength: 2048 }), ec = pair('ec', { namedCurve: 'P-256' }), ed = pair('ed25519');
+  const jwk = (k: KeyObject, kid: string) => ({ ...k.export({ format: 'jwk' }), kid });
+  const keys = [jwk(rsa.publicKey, 'r'), jwk(ec.publicKey, 'e'), jwk(ed.publicKey, 'd')];
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const now = 1_800_000_000;
+  const claims = { iss: o.issuer, aud: 'cli', sub: 'alice', exp: now + 300, iat: now };
+  const make = (header: object, body: object = claims, key: KeyObject = rsa.privateKey, hash: string | null = 'sha256', opts: object = {}) => {
+    const data = `${b64(header)}.${b64(body)}`;
+    return `${data}.${signWith(hash, Buffer.from(data), { key, ...opts }).toString('base64url')}`;
+  };
+  const good = make({ alg: 'RS256', kid: 'r' });
+  assert.equal(checkJwt(good, o, keys, now).sub, 'alice');
+  checkJwt(make({ alg: 'ES256', kid: 'e' }, claims, ec.privateKey, 'sha256', { dsaEncoding: 'ieee-p1363' }), o, keys, now);
+  checkJwt(make({ alg: 'EdDSA', kid: 'd' }, claims, ed.privateKey, null), o, keys, now);
+  checkJwt(make({ alg: 'RS256', kid: 'r' }, { ...claims, exp: now - 59 }), o, keys, now);
+  const [h, p] = good.split('.');
+  const faults: [string, string][] = [
+    ['alg none', `${b64({ alg: 'none' })}.${p}.`],
+    ['HS256 keyed with the public key', (() => { const d = `${b64({ alg: 'HS256', kid: 'r' })}.${p}`; return `${d}.${createHash('sha256').update(d).digest('base64url')}`; })()],
+    ['RS256 header with the EC key', make({ alg: 'RS256', kid: 'e' })],
+    ['unknown kid', make({ alg: 'RS256', kid: 'x' })],
+    ['jku header', make({ alg: 'RS256', kid: 'r', jku: 'https://evil' })],
+    ['wrong issuer', make({ alg: 'RS256', kid: 'r' }, { ...claims, iss: 'https://evil' })],
+    ['wrong audience', make({ alg: 'RS256', kid: 'r' }, { ...claims, aud: 'other' })],
+    ['several audiences without azp', make({ alg: 'RS256', kid: 'r' }, { ...claims, aud: ['cli', 'other'] })],
+    ['expired', make({ alg: 'RS256', kid: 'r' }, { ...claims, exp: now - 61 })],
+    ['not valid yet', make({ alg: 'RS256', kid: 'r' }, { ...claims, nbf: now + 61 })],
+    ['no subject', make({ alg: 'RS256', kid: 'r' }, { ...claims, sub: undefined })],
+    ['tampered payload', `${h}.${b64({ ...claims, sub: 'mallory' })}.${good.split('.')[2]}`],
+    ['oversized', `${h}.${'A'.repeat(9000)}.x`],
+  ];
+  for (const [what, jwt] of faults) assert.throws(() => checkJwt(jwt, o, keys, now), BadToken, what);
+  assert.throws(() => checkJwt(make({ alg: 'EdDSA', kid: 'd' }, claims, ed.privateKey, null), { ...o, algorithms: undefined }, keys, now), BadToken, 'EdDSA is off by default');
+  checkJwt(make({ alg: 'RS256', kid: 'r' }, { ...claims, aud: ['cli', 'other'], azp: 'cli' }), o, keys, now);
+  assert.deepEqual(claimValues({ groups: ['a', 1, 'b'] }, o), ['a', 'b']);
+  assert.throws(() => claimValues({ _claim_names: { groups: 'src1' } }, o), /overage/);
+  assert.throws(() => claimValues({ email: 'a@b', email_verified: false }, { ...o, claim: 'email' }), /not verified/);
+  assert.deepEqual(claimValues({ email: 'a@b', email_verified: true }, { ...o, claim: 'email' }), ['a@b']);
 });
 
 test('untrusted text cannot control the terminal', () => {

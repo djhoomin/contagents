@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -485,6 +485,60 @@ export default function (pi: any) {
 });
 
 // Calls /mcp as an MCP client does, and returns the JSON reply or every SSE message.
+test('an OIDC token authenticates, maps groups, follows the config and signs in the dashboard', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  let jwksHits = 0, auth: URL | undefined;
+  const idp = createServer(async (req, res) => {
+    const u = new URL(req.url!, iss);
+    let body = '';
+    for await (const c of req) body += c;
+    const json = (o: object) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(o)); };
+    if (u.pathname === '/.well-known/openid-configuration') return json({ issuer: iss, jwks_uri: `${iss}/jwks`, authorization_endpoint: `${iss}/auth`, token_endpoint: `${iss}/token` });
+    if (u.pathname === '/jwks') { jwksHits++; return json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' }] }); }
+    if (u.pathname === '/auth') { auth = u; res.writeHead(302, { location: `${u.searchParams.get('redirect_uri')}?code=c1&state=${u.searchParams.get('state')}` }); return res.end(); }
+    if (u.pathname === '/token') {
+      const verified = createHash('sha256').update(new URLSearchParams(body).get('code_verifier') ?? '').digest('base64url') === auth?.searchParams.get('code_challenge');
+      return json(verified ? { id_token: jwt({ groups: ['analysts'], nonce: auth!.searchParams.get('nonce') }) } : { error: 'invalid_grant' });
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => idp.listen(0, '127.0.0.1', r));
+  const iss = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  function jwt(extra: object) {
+    const data = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ iss, aud: 'cli', sub: 'alice', exp: Math.floor(Date.now() / 1000) + 300, ...extra })}`;
+    return `${data}.${sign('sha256', Buffer.from(data), privateKey).toString('base64url')}`;
+  }
+  try {
+    config.oidc = { kc: { issuer: iss, clientId: 'cli', roles: { analysts: ['r'] } } };
+    save();
+    plan = P();
+    calls = [bash('echo hi')];
+    const ok = await run(undefined, jwt({ groups: ['analysts'] }));
+    assert.equal(ok.code, 200, JSON.stringify(ok));
+    assert.equal((await run(undefined, jwt({ groups: ['other'] }))).code, 403);
+    assert.equal((await run(undefined, jwt({ groups: ['analysts'], exp: 1 }))).code, 401);
+    assert.equal((await run(undefined, jwt({ groups: ['analysts'], aud: 'someone-else' }))).code, 401);
+
+    // The dashboard round trip: provider, callback, one-time ticket, token.
+    const hop = async (url: string) => (await fetch(url, { redirect: 'manual' })).headers.get('location')!;
+    const callback = await hop(await hop('http://127.0.0.1:18787/v1/login/kc'));
+    const ticket = /#signin=(.+)$/.exec(await hop(callback))?.[1];
+    assert.ok(ticket, 'the callback hands the page a ticket');
+    const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', body: JSON.stringify({ ticket }) });
+    const { token } = await (await redeem()).json() as { token: string };
+    assert.equal((await redeem()).status, 404, 'a ticket works once');
+    const list = await (await fetch('http://127.0.0.1:18787/v1/runs', { headers: { authorization: `Bearer ${token}` } })).json() as any;
+    assert.ok(list.runs.some((r: any) => r.id === ok.run_id && r.principal === 'kc:alice'), 'the signed-in person sees their own run');
+    assert.equal((await fetch('http://127.0.0.1:18787/v1/login/callback?state=forged&code=c1', { redirect: 'manual' })).headers.get('location'), '/#signin-failed');
+    assert.equal(jwksHits, 1, 'the keys are fetched once and cached');
+
+    config.oidc.kc.roles = {};
+    save();
+    assert.equal((await run(undefined, jwt({ groups: ['analysts'] }))).code, 403, 'removing the mapping denies the next run');
+  } finally { delete config.oidc; save(); idp.closeAllConnections(); idp.close(); }
+});
+
 async function mcp(method: string, params: any = {}, o: { token?: string; version?: string; headers?: Record<string, string>; raw?: string; signal?: AbortSignal; accept?: string } = {}) {
   const version = o.version ?? '2026-07-28';
   const body = { jsonrpc: '2.0', id: 7, method, params: version === '2026-07-28' ? { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': version, ...params._meta } } : params };
