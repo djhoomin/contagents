@@ -30,7 +30,7 @@ export const TOOL_LIST = [
     }, required: ['query'], additionalProperties: false },
     outputSchema: { type: 'object', $defs: { plan: PLAN }, properties: {
       run_id: { type: 'string' }, status: { enum: ['ok', 'needs_access', 'denied', 'insufficient_access', 'planner_failed', 'failed', 'busy'] },
-      answer: { type: 'string' }, error: { type: 'string' }, access: { $ref: '#/$defs/plan' }, adds: { $ref: '#/$defs/plan' }, flow: { $ref: '#/$defs/plan' },
+      answer: { type: 'string' }, error: { type: 'string' }, missing: { type: 'string' }, access: { $ref: '#/$defs/plan' }, adds: { $ref: '#/$defs/plan' }, flow: { $ref: '#/$defs/plan' },
       repeats_changes: { type: 'boolean' }, approve_url: { type: 'string' }, approve_before: { type: 'string', format: 'date-time' }, session: { type: 'string' },
     }, required: ['status'] } },
 ];
@@ -161,7 +161,7 @@ async function call(msg: any, principal: string, modern: boolean, req: IncomingM
   let r: { code: number; body: Record<string, any> };
   try { r = await ctx.start(principal, args.query, gone.signal, emit, () => open(), undefined, await session(args.continue)); } finally { clearInterval(quiet); }
   const b = r.body, status = r.code === 429 ? 'busy' : String(b.status);
-  const out: Record<string, any> = { status, ...(b.run_id && { run_id: b.run_id }), ...(b.answer !== undefined && { answer: b.answer }), ...(b.error && { error: b.error }),
+  const out: Record<string, any> = { status, ...(b.run_id && { run_id: b.run_id }), ...(b.answer !== undefined && { answer: b.answer }), ...(b.error && { error: b.error }), ...(b.missing && { missing: b.missing }),
     ...(b.plan && { access: b.plan }), ...(b.adds && { adds: b.adds }), ...(b.flow && { flow: b.flow }), ...(b.repeats_changes && { repeats_changes: true }),
     ...(b.session && { session: b.session }) };
   let text: string, isError = false;
@@ -175,7 +175,11 @@ async function call(msg: any, principal: string, modern: boolean, req: IncomingM
       b.repeats_changes ? 'Approving runs the query again, including any changes the first run already made.' : '',
       `Ask the user to approve it at ${out.approve_url} before ${before.toTimeString().slice(0, 5).replace(':', 'h')}. Approving runs the query once with exactly this access. After they approve, call get_run with this run_id.`]
       .filter(Boolean).join(' ');
-  } else { text = `The run ended with status ${status}. ${b.error ?? ''}`.trim(); isError = true; }
+  } else {
+    text = [b.run_id && `Run ${b.run_id} ended with status ${status}.`, b.error && `The reason is that ${b.error}.`,
+      b.missing && `The agent said it was missing this, in its own words: ${JSON.stringify(b.missing)}. Tell the user, who can grant it or ask a narrower question.`].filter(Boolean).join(' ') || `The run ended with status ${status}.`;
+    isError = true;
+  }
   const message = { jsonrpc: '2.0', id: msg.id, result: { ...(modern && { resultType: 'complete' }), content: [{ type: 'text', text }], structuredContent: out, isError,
     ...(modern && { _meta: { 'io.modelcontextprotocol/serverInfo': SERVER } }) } };
   if (opened) { write(message); res.end(); } else { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(message)); }

@@ -34,7 +34,7 @@ const fake = createServer(async (req, res) => {
   const text = JSON.stringify(j.messages);
   const planner = text.includes('You choose the minimum access');
   const results = j.messages.filter((m: any) => m.role === 'tool');
-  const second = text.includes('It stopped because something was missing');
+  const second = text.includes('It stopped because the agent said it was missing something');
   if (planner) planners++; else if (!results.length) agents++;
   prompts[planner ? 'planner' : 'agent'] = text;
   if (!planner && hang) return; // never answers
