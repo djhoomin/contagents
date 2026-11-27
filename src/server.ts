@@ -7,11 +7,14 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
+import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, loadConfig, type Plan } from './policy.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
+import { mcp } from './mcp.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
+type Approval = { from: string; plan: Plan; by: string };
+export type Start = (principal: string, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) => Promise<{ code: number; body: Record<string, any> }>;
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
 const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -40,7 +43,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   };
   const daily = setInterval(cleanup, 86_400_000);
 
-  async function handle(id: string, principal: string, query: string, signal: AbortSignal, stream: Emit, approved?: { from: string; plan: Plan }, session?: string) {
+  async function handle(id: string, principal: string, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string) {
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
     let seq = 0;
@@ -54,7 +57,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       // Only a plan that answered without more access is worth repeating.
       if (cacheKey && (code !== 200 || retry)) db.prepare('DELETE FROM plans WHERE key = ?').run(cacheKey);
       else if (cacheKey && !cached) db.prepare('INSERT OR REPLACE INTO plans VALUES (?, ?, ?)').run(cacheKey, JSON.stringify(audit.plan), Date.now());
-      const body = { ...result, ...(session && { session }), ...(approved && { approved_from: approved.from }), ...(retry && code === 200 && { escalated: true, first_plan: retry.first, missing: retry.missing }) };
+      const body = { ...result, ...(session && { session }), ...(approved && { approved_from: approved.from, approved_by: approved.by }), ...(retry && code === 200 && { escalated: true, first_plan: retry.first, missing: retry.missing }) };
       db.prepare('UPDATE runs SET plan = ?, image = ?, cache = ?, status = ?, detail = ?, ms = ? WHERE id = ?')
         .run(audit.plan ? JSON.stringify(audit.plan) : null, audit.image ?? null, audit.cache ?? null, status, JSON.stringify(body), Date.now() - began, id);
       if (telemetry) telemetry({ id, principal, query, status, at: began, end: Date.now(), plan: audit.plan, cache: audit.cache, answer: (result as any).answer, error: (result as any).error },
@@ -146,6 +149,15 @@ export async function startServer(configFile: string, log: (line: string) => voi
     }
   }
 
+  // Starts one run for the REST API and MCP alike. It answers 429 without a run ID when the server is full.
+  async function start(principal: string, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) {
+    if (active >= boot.maxRuns) return { code: 429, body: { error: 'too many active runs' } as Record<string, any> };
+    const id = randomBytes(8).toString('hex');
+    accepted(id);
+    active++;
+    try { return await handle(id, principal, query, signal, emit, approved, session); } finally { active--; }
+  }
+
   async function route(req: IncomingMessage, res: ServerResponse) {
     const send = (code: number, body: object) => {
       if (res.destroyed) return;
@@ -161,6 +173,10 @@ export async function startServer(configFile: string, log: (line: string) => voi
         return res.end(page.body);
       }
       if (!ready) return send(503, { error: 'the server is still starting' });
+      if ((req.url ?? '').split('?')[0] === '/mcp') return await mcp(req, res, {
+        port: boot.port, approvalMs: APPROVAL_MS, start, db,
+        authenticate: (token) => authenticate(loadConfig(configFile), token),
+      });
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
       const known = req.method === 'POST' ? req.url === '/v1/runs' || approve : req.method === 'GET' && (view || req.url === '/v1/runs');
@@ -168,12 +184,13 @@ export async function startServer(configFile: string, log: (line: string) => voi
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
       const principal = token && authenticate(loadConfig(configFile), token);
       if (!principal) return send(401, { error: 'invalid credential' });
-      if (req.method === 'GET') { // a caller sees only its own runs
+      const mine = JSON.stringify(owned(loadConfig(configFile), principal));
+      if (req.method === 'GET') { // a caller sees only its own runs and those of the agents it owns
         const rows = (view
-          ? db.prepare('SELECT * FROM runs WHERE principal = ? AND id = ?').all(principal, view)
-          : db.prepare('SELECT * FROM runs WHERE principal = ? ORDER BY at DESC LIMIT 50').all(principal)) as any[];
+          ? db.prepare('SELECT * FROM runs WHERE principal IN (SELECT value FROM json_each(?)) AND id = ?').all(mine, view)
+          : db.prepare('SELECT * FROM runs WHERE principal IN (SELECT value FROM json_each(?)) ORDER BY at DESC LIMIT 50').all(mine)) as any[];
         if (view && !rows.length) return send(404, { error: 'no such run' });
-        const list = rows.map(({ detail, plan, principal: _, ...row }) => ({
+        const list = rows.map(({ detail, plan, ...row }) => ({
           ...row, plan: JSON.parse(plan ?? 'null'), ...(view && { result: JSON.parse(detail ?? 'null') }),
           usage: db.prepare(`SELECT coalesce(sum(data ->> 'input'), 0) input, coalesce(sum(data ->> 'output'), 0) output, coalesce(sum(data ->> 'cost'), 0) cost
             FROM events WHERE run_id = ? AND data ->> 'type' = 'model_call'`).get(row.id),
@@ -185,16 +202,18 @@ export async function startServer(configFile: string, log: (line: string) => voi
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const c of req) { if ((size += c.length) > 65_536) return send(413, { error: 'body is over 64 KB' }); chunks.push(c); }
-      let query: unknown, approved: { from: string; plan: Plan } | undefined, session: string | undefined;
+      let query: unknown, approved: Approval | undefined, session: string | undefined, runAs = principal;
       if (approve) {
+        // An agent can be talked into approving by the document that caused the request, so only its owner may approve.
+        if (loadConfig(configFile).principals[principal].owner) return send(403, { error: 'an agent cannot approve access, so ask the person who owns it' });
         if (active >= boot.maxRuns) return send(429, { error: 'too many active runs' });
-        const row = db.prepare("SELECT query, detail, at, ms, session FROM runs WHERE id = ? AND principal = ? AND status = 'needs_access'").get(approve, principal) as any;
+        const row = db.prepare("SELECT principal, query, detail, at, ms, session FROM runs WHERE id = ? AND principal IN (SELECT value FROM json_each(?)) AND status = 'needs_access'").get(approve, mine) as any;
         const proposed = row && JSON.parse(row.detail ?? '{}').proposed;
         if (!proposed) return send(404, { error: 'this run has no access waiting for approval' });
         if (Date.now() - row.at - row.ms > APPROVAL_MS) return send(410, { error: 'the approval expired, so run the query again' });
         // An approval works once, even when two arrive together.
         if (!db.prepare("UPDATE runs SET status = 'approved' WHERE id = ? AND status = 'needs_access'").run(approve).changes) return send(409, { error: 'this access was already approved' });
-        [query, approved, session] = [row.query, { from: approve, plan: proposed }, row.session ?? undefined];
+        [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? undefined, row.principal];
       } else {
         let body: any;
         try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { /* handled below */ }
@@ -207,18 +226,14 @@ export async function startServer(configFile: string, log: (line: string) => voi
         }
       }
       if (typeof query !== 'string' || !query.trim()) return send(400, { error: 'send {"query": "..."}' });
-      if (active >= boot.maxRuns) return send(429, { error: 'too many active runs' });
       const gone = new AbortController();
       res.on('close', () => { if (!res.writableFinished) gone.abort(); });
-      const id = randomBytes(8).toString('hex');
       const streaming = req.headers.accept === 'application/x-ndjson';
       const line = (o: object) => { if (streaming && !res.destroyed) res.write(JSON.stringify(o) + '\n'); };
-      if (streaming) { res.writeHead(200, { 'content-type': 'application/x-ndjson' }); line({ type: 'accepted', run_id: id }); }
-      active++;
-      try {
-        const r = await handle(id, principal, query, gone.signal, (e: Event) => line({ at: Date.now(), ...e }), approved, session);
-        if (streaming) { line({ type: 'result', code: r.code, ...r.body }); res.end(); } else send(r.code, r.body);
-      } finally { active--; }
+      const r = await start(runAs, query, gone.signal, (e: Event) => line({ at: Date.now(), ...e }), (id) => {
+        if (streaming) { res.writeHead(200, { 'content-type': 'application/x-ndjson' }); line({ type: 'accepted', run_id: id }); }
+      }, approved, session);
+      if (streaming && res.headersSent) { line({ type: 'result', code: r.code, ...r.body }); res.end(); } else send(r.code, r.body);
     } catch (e) {
       console.error(e);
       if (res.headersSent) res.destroy(); else send(500, { error: 'internal error' });

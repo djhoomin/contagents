@@ -29,7 +29,8 @@ export type Config = {
   // Tools a person wrote or reviewed, pinned by the SHA-256 of tool.ts in tools/<sha256>/ next to the config. dir and problem are set by loadConfig.
   tools: Record<string, { sha256: string; description: string; packages?: string[]; dir?: string; problem?: string }>;
   roles: Record<string, Partial<Grants>>;
-  principals: Record<string, { tokenSha256: string; roles: string[] }>;
+  // An agent principal has an owner, the person who approves its extra access. Its roles must be a subset of the owner's.
+  principals: Record<string, { tokenSha256: string; roles: string[]; owner?: string }>;
 };
 
 export class Denied extends Error {}
@@ -124,6 +125,11 @@ export function loadConfig(file: string): Config {
   for (const [n, p] of Object.entries(c.principals)) {
     must(/^[0-9a-f]{64}$/.test(p.tokenSha256), `principal ${n} needs a SHA-256 hex token hash`);
     must(strings(p.roles) && p.roles.every((r) => has(c.roles, r)), `principal ${n} names an unknown role`);
+    if (p.owner !== undefined) {
+      const o = typeof p.owner === 'string' && has(c.principals, p.owner) ? c.principals[p.owner] : undefined;
+      must(o && o.owner === undefined && p.owner !== n, `principal ${n} needs an owner that is a person, not an agent`);
+      must(p.roles.every((r) => o!.roles.includes(r)), `principal ${n} has a role its owner ${p.owner} lacks`);
+    }
   }
   return c;
 }
@@ -134,6 +140,9 @@ export function authenticate(c: Config, token: string): string | null {
   const hash = hashToken(token);
   return Object.entries(c.principals).find(([, p]) => p.tokenSha256 === hash)?.[0] ?? null;
 }
+
+// A person sees and approves the runs of the agents they own.
+export const owned = (c: Config, principal: string) => [principal, ...Object.keys(c.principals).filter((n) => c.principals[n].owner === principal)];
 
 export function grantsFor(c: Config, principal: string): Grants {
   const out: Grants = { tools: [], packages: [], folders: {}, services: {} };

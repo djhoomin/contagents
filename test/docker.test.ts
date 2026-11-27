@@ -34,7 +34,7 @@ const fake = createServer(async (req, res) => {
   const text = JSON.stringify(j.messages);
   const planner = text.includes('You choose the minimum access');
   const results = j.messages.filter((m: any) => m.role === 'tool');
-  const second = text.includes('It stopped because something was missing');
+  const second = text.includes('It stopped because the agent said it was missing something');
   if (planner) planners++; else if (!results.length) agents++;
   prompts[planner ? 'planner' : 'agent'] = text;
   if (!planner && hang) return; // never answers
@@ -91,7 +91,7 @@ before(async () => {
     folders: Object.fromEntries(['ro', 'rw', 'hidden'].map((n) => [n, { path: join(root, n), description: n }])),
     services: { svc: { description: 's', baseUrl: `${host}/svc`, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } } },
     roles: { r: { tools: ['read', 'bash'], packages: ['jq', 'tree'], folders: { ro: 'ro', rw: 'rw' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } } },
-    principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] }, other: { tokenSha256: hashToken('tok2'), roles: ['r'] } },
+    principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] }, other: { tokenSha256: hashToken('tok2'), roles: ['r'] }, agent: { tokenSha256: hashToken('atok'), roles: ['r'], owner: 'me' } },
   };
   save();
   // The test folders stand in for folders a person has labelled, as doctor asks on SELinux hosts.
@@ -482,6 +482,105 @@ export default function (pi: any) {
   delete config.tools;
   config.roles.r.tools = ['read', 'bash'];
   save();
+});
+
+// Calls /mcp as an MCP client does, and returns the JSON reply or every SSE message.
+async function mcp(method: string, params: any = {}, o: { token?: string; version?: string; headers?: Record<string, string>; raw?: string; signal?: AbortSignal; accept?: string } = {}) {
+  const version = o.version ?? '2026-07-28';
+  const body = { jsonrpc: '2.0', id: 7, method, params: version === '2026-07-28' ? { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': version, ...params._meta } } : params };
+  const r = await fetch('http://127.0.0.1:18787/mcp', { method: 'POST', signal: o.signal, body: o.raw ?? JSON.stringify(body), headers: {
+    authorization: `Bearer ${o.token ?? 'atok'}`, 'content-type': 'application/json', accept: o.accept ?? 'application/json, text/event-stream',
+    'mcp-protocol-version': version, 'mcp-method': method, ...(params.name && { 'mcp-name': params.name }), ...o.headers } });
+  const text = await r.text();
+  const messages = r.headers.get('content-type')?.includes('event-stream') ? text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6))) : text ? [JSON.parse(text)] : [];
+  return { status: r.status, messages, last: messages.at(-1) as any };
+}
+const runTool = (args: object, o = {}) => mcp('tools/call', { name: 'run', arguments: args, _meta: { progressToken: 'p1' } }, o);
+
+test('the MCP endpoint answers discovery and refuses bad requests', async () => {
+  const d = await mcp('server/discover');
+  assert.deepEqual([d.status, d.last.result.supportedVersions[0], d.last.result.resultType], [200, '2026-07-28', 'complete']);
+  const tools = (await mcp('tools/list')).last.result;
+  assert.deepEqual(tools.tools.map((t: any) => t.name), ['get_run', 'list_runs', 'run']);
+  assert.equal(tools.ttlMs, 3600000);
+  assert.equal((await mcp('tools/list', {}, { headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await fetch('http://127.0.0.1:18787/mcp')).status, 405);
+  assert.equal((await mcp('tools/list', {}, { token: 'wrong' })).status, 401);
+  const mismatch = await mcp('tools/list', {}, { headers: { 'mcp-method': 'tools/call' } });
+  assert.deepEqual([mismatch.status, mismatch.last.error.code], [400, -32020]);
+  const name = await mcp('tools/call', { name: 'run', arguments: { query: 'x' } }, { headers: { 'mcp-name': 'get_run' } });
+  assert.deepEqual([name.status, name.last.error.code], [400, -32020]);
+  const old = await mcp('tools/list', {}, { version: '1900-01-01' });
+  assert.deepEqual([old.status, old.last.error.code], [400, -32022]);
+  assert.deepEqual([(await mcp('resources/list')).last.error.code], [-32601]);
+  assert.equal((await mcp('tools/list', {}, { raw: '[]' })).status, 400);
+  assert.equal((await mcp('tools/list', {}, { raw: 'x'.repeat(70_000) })).status, 413);
+  assert.equal((await mcp('tools/call', { name: 'approve', arguments: {} })).last.error.code, -32602);
+  assert.equal((await mcp('tools/call', { name: 'run', arguments: { query: 'x', extra: 1 } })).last.error.code, -32602);
+});
+
+test('a legacy MCP client initialises and runs without a session', async () => {
+  const init = await fetch('http://127.0.0.1:18787/mcp', { method: 'POST', headers: { authorization: 'Bearer atok', 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } }) });
+  const result = (await init.json() as any).result;
+  assert.deepEqual([result.protocolVersion, init.headers.get('mcp-session-id')], ['2025-11-25', null]);
+  assert.equal((await fetch('http://127.0.0.1:18787/mcp', { method: 'POST', headers: { authorization: 'Bearer atok', 'content-type': 'application/json', 'mcp-protocol-version': '2025-11-25' },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })).status, 202);
+  assert.deepEqual((await mcp('ping', {}, { version: '2025-11-25' })).last.result, {});
+  plan = P();
+  calls = [bash('echo legacy')];
+  const r = await mcp('tools/call', { name: 'run', arguments: { query: 'legacy run' } }, { version: '2025-11-25', accept: 'application/json' });
+  assert.equal(r.last.result.structuredContent.status, 'ok', JSON.stringify(r.last));
+});
+
+test('an MCP run streams progress and returns the answer as the agent', async () => {
+  plan = P({ folders: { ro: 'ro' } });
+  calls = [bash('cat ro/a.txt')];
+  const r = await runTool({ query: 'read a via mcp' });
+  const progress = r.messages.filter((m) => m.method === 'notifications/progress').map((m) => m.params);
+  assert.ok(progress.length >= 2 && progress.every((p, i) => i === 0 || p.progress > progress[i - 1].progress), JSON.stringify(progress));
+  assert.equal(progress[0].message, 'Choosing the least access needed'); // the terminal's wording, at most one message a second
+  const out = r.last.result;
+  assert.deepEqual([out.isError, out.structuredContent.status, out.structuredContent.answer], [false, 'ok', 'readable'], JSON.stringify(out));
+  const row = await (await fetch(`http://127.0.0.1:18787/v1/runs/${out.structuredContent.run_id}`, { headers: { authorization: 'Bearer tok' } })).json() as any;
+  assert.equal(row.principal, 'agent'); // the owner sees the agent's run, and the record names the agent
+  assert.equal((await fetch(`http://127.0.0.1:18787/v1/runs/${out.structuredContent.run_id}`, { headers: { authorization: 'Bearer tok2' } })).status, 404);
+});
+
+test('an agent gets needs_access with a link and only its owner can approve', async () => {
+  [plan, plan2, calls, calls2, planners, agents] = [P(), P({ folders: { ro: 'ro' } }), [ask], [], 0, 0];
+  const stopped = (await runTool({ query: 'needs more' })).last.result;
+  const id = stopped.structuredContent.run_id;
+  assert.deepEqual([stopped.isError, stopped.structuredContent.status, stopped.structuredContent.adds.folders], [false, 'needs_access', { ro: 'ro' }], JSON.stringify(stopped));
+  assert.match(stopped.structuredContent.approve_url, new RegExp(`/#run=${id}$`));
+  assert.match(stopped.content[0].text, /Ask the user to approve it/);
+  const asAgent = await fetch(`http://127.0.0.1:18787/v1/runs/${id}/approve`, { method: 'POST', headers: { authorization: 'Bearer atok' } });
+  assert.equal(asAgent.status, 403);
+  assert.equal((await approve(id, 'tok2')).code, 404);
+  [calls2, agents] = [[bash('cat ro/a.txt')], 1];
+  const approved = await approve(id);
+  assert.deepEqual([approved.code, approved.answer, approved.approved_by], [200, 'readable', 'me'], JSON.stringify(approved));
+  const got = (await mcp('tools/call', { name: 'get_run', arguments: { run_id: id } })).last.result.structuredContent;
+  assert.deepEqual([got.status, got.next_run_id], ['approved', approved.run_id]);
+  const next = (await mcp('tools/call', { name: 'get_run', arguments: { run_id: approved.run_id } })).last.result.structuredContent;
+  assert.deepEqual([next.answer, next.approved_by], ['readable', 'me']);
+  const theirs = (await mcp('tools/call', { name: 'get_run', arguments: { run_id: id } }, { token: 'tok2' })).last.result;
+  assert.equal(theirs.isError, true);
+  assert.ok(!(await mcp('tools/call', { name: 'list_runs', arguments: {} }, { token: 'tok2' })).last.result.structuredContent.runs.some((r: any) => r.run_id === id));
+  calls2 = [];
+});
+
+test('closing an MCP stream cancels the run and removes its container', async () => {
+  plan = P();
+  hang = true;
+  const gone = new AbortController();
+  const call = runTool({ query: 'hangs' }, { signal: gone.signal }).catch(() => 'aborted');
+  await eventually(() => tryDk('ps', '-q', '--filter', 'label=contagents.run=test') !== '', 'the agent did not start');
+  await new Promise((r) => setTimeout(r, 1500));
+  gone.abort();
+  assert.equal(await call, 'aborted');
+  await eventually(() => leftovers() === '', 'the run was not cleaned up');
+  hang = false;
 });
 
 test('revoking a grant denies the next run even with a cached image', async () => {

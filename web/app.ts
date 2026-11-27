@@ -3,7 +3,7 @@
 type Plan = { tools?: string[]; packages?: string[]; folders?: Record<string, string>; services?: Record<string, { methods: string[]; pathPrefix: string }[]> };
 type RunEvent = { type: string; at: number; [key: string]: any };
 type Result = { error?: string; answer?: string; proposed?: Plan; adds?: Plan; flow?: Plan; repeats_changes?: boolean; approve_within_ms?: number; [key: string]: any };
-type View = { id: string; query: string; status: string; at: number; ms?: number; finished?: number; plan?: Plan; cache?: string; events: RunEvent[]; answer?: string; result?: Result | null };
+type View = { id: string; principal?: string; query: string; status: string; at: number; ms?: number; finished?: number; plan?: Plan; cache?: string; events: RunEvent[]; answer?: string; result?: Result | null };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const KEY = 'contagents-token';
@@ -78,6 +78,7 @@ function render(view: View): void {
   box.replaceChildren(...[
     el('dl', {},
       el('dt', {}, 'Query'), el('dd', {}, view.query),
+      ...(view.principal ? [el('dt', {}, 'Caller'), el('dd', {}, view.principal)] : []),
       el('dt', {}, 'Status'), el('dd', { class: `status-${view.status}` }, view.status),
       el('dt', {}, 'Access'), el('dd', {}, view.plan ? access(view.plan) : 'not planned yet'),
       el('dt', {}, 'Image'), el('dd', {}, view.cache || 'none'),
@@ -182,7 +183,15 @@ function signIn(): void {
   $('app').hidden = false;
   $('signout').hidden = false;
   loadRuns();
+  openLinkedRun();
 }
+
+// An agent hands its owner a link such as /#run=<id>, which opens that run with its Allow button.
+function openLinkedRun(): void {
+  const id = /^#run=([0-9a-f]{16})$/.exec(location.hash)?.[1];
+  if (id && token) show(id);
+}
+window.addEventListener('hashchange', openLinkedRun);
 
 $('signin').addEventListener('submit', (e) => {
   e.preventDefault();

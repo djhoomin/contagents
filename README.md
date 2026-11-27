@@ -88,6 +88,27 @@ To send each run as an OpenTelemetry trace to Jaeger, Phoenix, Langfuse or anoth
 
 Each run becomes one trace, with spans for planning, the image, the agent, every model call, every tool call and every service call. Model spans follow the OpenTelemetry GenAI conventions for model names and token counts, and cost is in `contagents.cost_usd`. A header value can name a secret as `${NAME}`, and the server reads it from `secrets.env`. Export is off unless `url` is set. With `content` off, which is the default, queries, answers, tool arguments, service URLs and the agent's reasons stay on this machine. Export runs after the run finishes, so a slow or failing backend never delays an answer.
 
+## Agents over MCP
+
+Other agents, such as Claude Code, can hand work to Contagents through MCP at `http://127.0.0.1:8787/mcp`. Each agent gets its own principal with an `owner`, the person who approves its extra access, and its roles must be a subset of the owner's.
+
+```json
+"principals": {
+  "dj": { "tokenSha256": "<hash>", "roles": ["analyst", "triager"] },
+  "dj-claude-code": { "tokenSha256": "<hash>", "roles": ["analyst"], "owner": "dj" }
+}
+```
+
+Run `contagents token` to make the agent's token and hash, add the principal, and add the server to Claude Code.
+
+```sh
+claude mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "Authorization: Bearer <agent token>"
+```
+
+The server offers three tools. `run` takes a query and an optional `continue`, and reports progress while it works. `get_run` and `list_runs` read the agent's own runs. There is no tool for approving access. When a run needs more, the agent gets the exact access and a link to that run in the dashboard, and only the owner can approve it there. The approved run still runs as the agent, with the agent's grants, and records who approved it. The owner sees the agent's runs in the dashboard and through the API, and the agent sees only its own.
+
+The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. Claude Desktop and claude.ai connect from outside this machine, so they need the server behind TLS, which comes with sign-in through an identity provider. The design is in [docs/design/mcp.md](docs/design/mcp.md).
+
 ## API
 
 All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front before exposing them beyond one machine.
