@@ -11,7 +11,9 @@ const USAGE = `usage:
   contagents tools add <file>   pin a reviewed tool by hash and print its config entry
   contagents runs               list your recent runs
   contagents show <run-id>      show what a run did (--json for everything)
-  contagents token              make a token for another caller`;
+  contagents token              make a token for another caller
+  contagents login [provider]   sign in with your organisation's identity provider
+  contagents logout             forget that sign-in`;
 
 const args = process.argv.slice(2).filter((a) => a !== '--json' && a !== '--continue');
 const follow = process.argv.includes('--continue');
@@ -59,7 +61,9 @@ try {
     const { hashToken } = await import('./policy.ts');
     const token = randomBytes(32).toString('base64url');
     console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
-  } else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json, follow);
+  } else if (cmd === 'login') process.exitCode = (await (await import('./login.ts')).login(arg)) ? 0 : 1;
+  else if (cmd === 'logout') (await import('./login.ts')).logout();
+  else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json, follow);
   else if (cmd === 'approve' && arg) await (await import('./client.ts')).approve(arg, json);
   else if (cmd === 'tools' && arg === 'add' && args[2]) (await import('./tools.ts')).addTool(args[2]);
   else if (cmd === 'runs') await (await import('./client.ts')).runs();

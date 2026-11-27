@@ -31,7 +31,15 @@ export type Config = {
   roles: Record<string, Partial<Grants>>;
   // An agent principal has an owner, the person who approves its extra access. Its roles must be a subset of the owner's.
   principals: Record<string, { tokenSha256: string; roles: string[]; owner?: string }>;
+  // People who sign in with an OIDC provider get roles from a claim such as groups, so the provider's groups decide their access.
+  oidc: Record<string, Oidc>;
 };
+export type Oidc = {
+  issuer: string; clientId: string; audience?: string; token?: 'id' | 'access'; scopes?: string[]; algorithms?: string[]; claim?: string;
+  roles: Record<string, string[]>;
+};
+// A caller is a static principal, or an OIDC subject with the claim values its token carried.
+export type Who = { name: string; oidc?: { issuer: string; values: string[] } };
 
 export class Denied extends Error {}
 export class NeedsAccess extends Error {}
@@ -63,9 +71,9 @@ export function loadConfig(file: string): Config {
   const raw = JSON.parse(readFileSync(file, 'utf8'));
   const c: Config = {
     instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
-    packages: {}, folders: {}, services: {}, tools: {}, ...raw,
+    packages: {}, folders: {}, services: {}, tools: {}, oidc: {}, ...raw,
   };
-  for (const key of ['providers', 'packages', 'folders', 'services', 'tools', 'roles', 'principals', 'models'] as const) must(isObject(c[key]), `${key} must be an object`);
+  for (const key of ['providers', 'packages', 'folders', 'services', 'tools', 'roles', 'principals', 'models', 'oidc'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
   must(c.telemetry === undefined || (isObject(c.telemetry) && keysAre(c.telemetry, ['url', 'headers', 'content']) && typeof c.telemetry.url === 'string'
     && /^https?:$/.test(URL.parse(c.telemetry.url)?.protocol ?? '') && (c.telemetry.headers === undefined || (isObject(c.telemetry.headers) && Object.values(c.telemetry.headers).every((v) => typeof v === 'string')))
@@ -73,7 +81,7 @@ export function loadConfig(file: string): Config {
   must(c.runtime === undefined || (typeof c.runtime === 'string' && NAME.test(c.runtime)), 'runtime name is invalid');
   for (const key of ['port', 'registryPort', 'maxRuns', 'hotImages', 'runTimeoutMs'] as const) must(Number.isInteger(c[key]) && c[key] > 0, `${key} must be a positive integer`);
   for (const key of ['retentionDays', 'coldDays', 'maxImageDays'] as const) must(Number.isInteger(c[key]) && c[key] >= 0, `${key} must be a whole number of days, or 0 for no limit`);
-  for (const key of ['providers', 'packages', 'folders', 'services', 'principals', 'roles'] as const)
+  for (const key of ['providers', 'packages', 'folders', 'services', 'principals', 'roles', 'oidc'] as const)
     for (const n of Object.keys(c[key])) must(NAME.test(n), `${key} name "${n}" is invalid`);
   for (const [n, p] of Object.entries(c.providers)) {
     must(['anthropic-messages', 'openai-completions'].includes(p.api), `provider ${n} has an unknown api`);
@@ -131,8 +139,28 @@ export function loadConfig(file: string): Config {
       must(p.roles.every((r) => o!.roles.includes(r)), `principal ${n} has a role its owner ${p.owner} lacks`);
     }
   }
+  for (const [n, o] of Object.entries(c.oidc)) {
+    const url = isObject(o) && typeof o.issuer === 'string' ? URL.parse(o.issuer) : null;
+    must(url && (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.test(url.hostname))), `oidc ${n} needs an https issuer, or http on a loopback host for testing`);
+    must(keysAre(o, ['issuer', 'clientId', 'audience', 'token', 'scopes', 'algorithms', 'claim', 'roles']) && typeof o.clientId === 'string' && !!o.clientId
+      && (o.audience === undefined || typeof o.audience === 'string') && (o.token === undefined || ['id', 'access'].includes(o.token))
+      && (o.scopes === undefined || strings(o.scopes)) && (o.claim === undefined || (typeof o.claim === 'string' && !!o.claim))
+      && (o.algorithms === undefined || (strings(o.algorithms) && o.algorithms.every((a) => ALGORITHMS.includes(a)))), `oidc ${n} needs a clientId and valid optional fields`);
+    must(isObject(o.roles) && Object.values(o.roles).every((r) => strings(r) && r.every((x) => has(c.roles, x))), `oidc ${n} maps a claim value to an unknown role`);
+  }
   return c;
 }
+
+export const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/;
+export const ALGORITHMS = ['RS256', 'ES256', 'EdDSA'];
+
+// Static principals keep their configured roles. An OIDC caller gets the roles its claim values map to in the current config, so removing a mapping denies the next run.
+export function rolesOf(c: Config, who: Who): string[] {
+  if (!who.oidc) return has(c.principals, who.name) ? c.principals[who.name].roles : [];
+  const map = has(c.oidc, who.oidc.issuer) ? c.oidc[who.oidc.issuer].roles : {};
+  return [...new Set(who.oidc.values.flatMap((v) => (has(map, v) ? map[v] : [])))];
+}
+export const known = (c: Config, who: Who) => (who.oidc ? rolesOf(c, who).length > 0 : has(c.principals, who.name));
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -144,9 +172,9 @@ export function authenticate(c: Config, token: string): string | null {
 // A person sees and approves the runs of the agents they own.
 export const owned = (c: Config, principal: string) => [principal, ...Object.keys(c.principals).filter((n) => c.principals[n].owner === principal)];
 
-export function grantsFor(c: Config, principal: string): Grants {
+export function grantsFor(c: Config, who: Who): Grants {
   const out: Grants = { tools: [], packages: [], folders: {}, services: {} };
-  for (const name of c.principals[principal].roles) {
+  for (const name of rolesOf(c, who)) {
     const r = normalise(c.roles[name])!;
     out.tools = [...new Set([...out.tools, ...r.tools])];
     out.packages = [...new Set([...out.packages, ...r.packages])];

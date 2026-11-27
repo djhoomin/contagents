@@ -109,6 +109,22 @@ The server offers three tools. `run` takes a query and an optional `continue`, a
 
 The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. Claude Desktop and claude.ai connect from outside this machine, so they need the server behind TLS, which comes with sign-in through an identity provider. The design is in [docs/design/mcp.md](docs/design/mcp.md).
 
+## Signing in with an identity provider
+
+People can sign in with an OIDC provider instead of a static token, and their groups in that provider decide their roles. Each provider goes under `oidc`, and `roles` maps a value of the token's `groups` claim to Contagents roles.
+
+```json
+"oidc": {
+  "keycloak": { "issuer": "http://localhost:18080/realms/contagents", "clientId": "contagents", "roles": { "analysts": ["analyst"] } }
+}
+```
+
+Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8787/v1/login/callback` as a redirect. A caller signed in this way is named `<provider>:<subject>` in the history.
+
+The server checks the signature against the provider's published keys, along with the issuer, the audience (`audience`, or `clientId` when it is not set) and the expiry. It accepts RS256 and ES256 by default, and `algorithms` can add EdDSA. Roles follow the config on every run, so removing a mapping denies the next run. Set `"token": "access"` for providers that issue JWT access tokens for an API, and `"claim": "email"` for providers without groups, such as Google, where only verified addresses count. Issuers must use https, except on a loopback host. Static tokens keep working for scripts and agents.
+
+`scripts/keycloak.sh` starts a local Keycloak with a test realm for trying this, with the user `alice` in the `analysts` group.
+
 ## API
 
 All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front before exposing them beyond one machine.
@@ -116,6 +132,7 @@ All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front be
 - `POST /v1/runs` takes `{"query": "..."}` and returns `run_id`, `status`, `answer`, `plan` and `cache` (`base`, `hot`, `cold` or `built`). With `Accept: application/x-ndjson` it returns one event per line and ends with a `result` line that carries the status in `code`.
 - `GET /v1/runs` lists your last 50 runs.
 - `GET /v1/runs/<id>` returns one of your runs with its events.
+- `GET /v1/login` lists the sign-in providers without needing a token.
 
 ## When access is missing
 

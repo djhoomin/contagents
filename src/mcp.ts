@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Db } from './db.ts';
 import type { Event } from './events.ts';
 import type { Start } from './server.ts';
+import type { Who } from './policy.ts';
 import { describe } from './ui.ts';
 
 // A hand-written MCP endpoint. It speaks the stateless 2026-07-28 revision and the older handshake without sessions, so it needs no SDK.
@@ -35,7 +36,7 @@ export const TOOL_LIST = [
     }, required: ['status'] } },
 ];
 
-type Context = { port: number; approvalMs: number; start: Start; db: Db; authenticate: (token: string) => string | null };
+type Context = { port: number; approvalMs: number; start: Start; db: Db; authenticate: (token: string) => Promise<Who | null> };
 class Fault extends Error {
   http: number; code: number; data?: object;
   constructor(http: number, code: number, message: string, data?: object) { super(message); this.http = http; this.code = code; this.data = data; }
@@ -54,8 +55,8 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, ctx: Contex
   if (req.headers.origin) return reply(403, { error: 'browser requests are not accepted' });
   if (req.method !== 'POST') return reply(405, undefined, { allow: 'POST' });
   const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
-  const principal = token ? ctx.authenticate(token) : null;
-  if (!principal) return reply(401, { error: 'invalid credential' }, { 'www-authenticate': 'Bearer' });
+  const who = token ? await ctx.authenticate(token) : null;
+  if (!who) return reply(401, { error: 'invalid credential' }, { 'www-authenticate': 'Bearer' });
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) { if ((size += c.length) > 65_536) return reply(413, { error: 'body is over 64 KB' }, { connection: 'close' }); chunks.push(c); }
@@ -83,7 +84,7 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, ctx: Contex
       case 'ping': return done({});
       case 'server/discover': return done({ supportedVersions: [MODERN, ...LEGACY], capabilities: { tools: {} }, instructions: INSTRUCTIONS, ...cached });
       case 'tools/list': return done({ tools: TOOL_LIST, ...cached });
-      case 'tools/call': return await call(msg, principal, modern, req, res, ctx, done);
+      case 'tools/call': return await call(msg, who, modern, req, res, ctx, done);
       default: throw new Fault(404, -32601, `unknown method ${msg.method}`);
     }
   } catch (e) {
@@ -92,7 +93,8 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, ctx: Contex
   }
 }
 
-async function call(msg: any, principal: string, modern: boolean, req: IncomingMessage, res: ServerResponse, ctx: Context, done: (r: object) => void) {
+async function call(msg: any, who: Who, modern: boolean, req: IncomingMessage, res: ServerResponse, ctx: Context, done: (r: object) => void) {
+  const principal = who.name;
   const { name, arguments: args = {} } = msg.params ?? {};
   const tool = TOOL_LIST.find((t) => t.name === name);
   if (!tool) throw new Fault(200, -32602, `unknown tool ${name}`);
@@ -159,7 +161,7 @@ async function call(msg: any, principal: string, modern: boolean, req: IncomingM
     else if (sse && opened && !res.destroyed) res.write(': keepalive\n\n');
   }, 30_000);
   let r: { code: number; body: Record<string, any> };
-  try { r = await ctx.start(principal, args.query, gone.signal, emit, () => open(), undefined, await session(args.continue)); } finally { clearInterval(quiet); }
+  try { r = await ctx.start(who, args.query, gone.signal, emit, () => open(), undefined, await session(args.continue)); } finally { clearInterval(quiet); }
   const b = r.body, status = r.code === 429 ? 'busy' : String(b.status);
   const out: Record<string, any> = { status, ...(b.run_id && { run_id: b.run_id }), ...(b.answer !== undefined && { answer: b.answer }), ...(b.error && { error: b.error }), ...(b.missing && { missing: b.missing }),
     ...(b.plan && { access: b.plan }), ...(b.adds && { adds: b.adds }), ...(b.flow && { flow: b.flow }), ...(b.repeats_changes && { repeats_changes: true }),

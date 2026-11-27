@@ -1,19 +1,22 @@
 import { request } from 'node:http';
 import { createInterface } from 'node:readline/promises';
 import { apiUrl, readToken } from './home.ts';
+import { savedToken } from './login.ts';
 import { Progress, access, clean, describe, secs, usage } from './ui.ts';
 
 const HINTS: Record<number, string> = {
-  401: 'The token was not accepted. Run "contagents setup" or set CONTAGENTS_TOKEN.',
+  401: 'The token was not accepted. Run "contagents login", run "contagents setup" or set CONTAGENTS_TOKEN.',
   429: 'Too many runs are active. Try again when one finishes.',
 };
 const fail = (message: string) => { console.error(message); process.exitCode = 1; };
 
 // node:http has no response timeout, and fetch gives up after five minutes.
-function call(method: string, path: string, body?: object): Promise<{ code: number; res: import('node:http').IncomingMessage }> {
+// An explicit token wins, then a sign-in, then the token file.
+async function call(method: string, path: string, body?: object): Promise<{ code: number; res: import('node:http').IncomingMessage }> {
+  const token = process.env.CONTAGENTS_TOKEN ?? (await savedToken()) ?? readToken();
   return new Promise((ok, bad) => {
     const url = apiUrl();
-    const req = request(url + path, { method, headers: { authorization: `Bearer ${readToken()}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
+    const req = request(url + path, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
       (res) => ok({ code: res.statusCode!, res }));
     req.on('error', (e: NodeJS.ErrnoException) => bad(e.code === 'ECONNREFUSED' ? new Error(`Nothing is listening at ${url}. Start it with "contagents service install" or "contagents serve".`) : e));
     req.end(body && JSON.stringify(body));

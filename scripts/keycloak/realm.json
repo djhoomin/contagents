@@ -1,0 +1,30 @@
+{
+  "realm": "contagents",
+  "enabled": true,
+  "accessTokenLifespan": 3600,
+  "groups": [{ "name": "analysts" }, { "name": "visitors" }],
+  "users": [
+    {
+      "username": "alice", "enabled": true, "email": "alice@example.test", "emailVerified": true, "firstName": "Alice", "lastName": "Test",
+      "credentials": [{ "type": "password", "value": "d6_ZMj29EYr7Ztg_", "temporary": false }],
+      "groups": ["/analysts"]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "contagents",
+      "name": "Contagents",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:8787/v1/login/callback"],
+      "attributes": { "oauth2.device.authorization.grant.enabled": "true" },
+      "protocolMappers": [
+        {
+          "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+          "config": { "full.path": "false", "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true", "claim.name": "groups" }
+        }
+      ]
+    }
+  ]
+}
