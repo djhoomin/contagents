@@ -566,6 +566,28 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
   } finally { delete config.oidc; delete config.roles.basic; config.principals.agent.owner = 'me'; save(); idp.closeAllConnections(); idp.close(); }
 });
 
+test('a schedule starts its run at its time as its principal, once, and stops with its principal', async () => {
+  plan = P();
+  calls = [bash('echo hi')];
+  const runs = () => app.db.prepare("SELECT principal, status FROM runs WHERE query = 'weekly summary'").all().map((r) => ({ ...r })) as { principal: string; status: string }[];
+  const t0 = new Date('2026-11-29T12:00:00').getTime(), monday = new Date('2026-11-30T09:00:00').getTime(), day = 86_400_000;
+  try {
+    config.schedules = { weekly: { principal: 'me', query: 'weekly summary', cron: '0 9 * * 1' } };
+    save();
+    await app.tick(t0);
+    assert.equal(runs().length, 0, 'a new schedule waits for its next time');
+    await app.tick(monday - 60_000);
+    assert.equal(runs().length, 0);
+    await app.tick(monday + 3 * day); // the Monday was missed, so it runs once on catching up
+    await app.tick(monday + 3 * day + 60_000);
+    assert.deepEqual(runs(), [{ principal: 'me', status: 'ok' }]);
+    config.schedules.weekly.principal = 'gone';
+    save();
+    await app.tick(monday + 7 * day);
+    assert.equal(runs().length, 1, 'a removed principal stops its schedule');
+  } finally { delete config.schedules; save(); }
+});
+
 async function mcp(method: string, params: any = {}, o: { token?: string; version?: string; headers?: Record<string, string>; raw?: string; signal?: AbortSignal; accept?: string } = {}) {
   const version = o.version ?? '2026-07-28';
   const body = { jsonrpc: '2.0', id: 7, method, params: version === '2026-07-28' ? { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': version, ...params._meta } } : params };

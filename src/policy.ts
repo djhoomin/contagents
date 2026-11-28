@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { safePath, under, type ServiceRule } from './token.ts';
+import { parseCron } from './schedule.ts';
 import type { Telemetry } from './telemetry.ts';
 
 export type Mode = 'ro' | 'rw';
@@ -34,6 +35,8 @@ export type Config = {
   principals: Record<string, { tokenSha256: string; roles: string[]; owner?: string }>;
   // People who sign in with an OIDC provider get roles from a claim such as groups, so the provider's groups decide their access.
   oidc: Record<string, Oidc>;
+  // Runs the server starts by itself. The principal is checked on every tick, so removing it stops its schedules without breaking the config.
+  schedules: Record<string, { principal: string; query: string; cron: string }>;
 };
 export type Oidc = {
   issuer: string; clientId: string; audience?: string; token?: 'id' | 'access'; scopes?: string[]; algorithms?: string[]; claim?: string;
@@ -74,7 +77,7 @@ export function loadConfig(file: string): Config {
   try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new ConfigError(`${file} is not valid JSON: ${(e as Error).message}`); }
   const c: Config = {
     instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
-    packages: {}, folders: {}, services: {}, tools: {}, oidc: {}, ...raw,
+    packages: {}, folders: {}, services: {}, tools: {}, oidc: {}, schedules: {}, ...raw,
   };
   for (const key of ['providers', 'packages', 'folders', 'services', 'tools', 'roles', 'principals', 'models', 'oidc'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
@@ -141,6 +144,10 @@ export function loadConfig(file: string): Config {
       must(o && o.owner === undefined && p.owner !== n, `principal ${n} needs an owner that is a person, not an agent`);
       must(p.roles.every((r) => o!.roles.includes(r)), `principal ${n} has a role its owner ${p.owner} lacks`);
     }
+  }
+  for (const [n, s] of Object.entries(c.schedules)) {
+    must(isObject(s) && keysAre(s, ['principal', 'query', 'cron']) && typeof s.principal === 'string' && typeof s.query === 'string' && !!s.query.trim()
+      && typeof s.cron === 'string' && parseCron(s.cron), `schedule ${n} needs a principal, a query and a five-field cron time`);
   }
   for (const [n, o] of Object.entries(c.oidc)) {
     const url = isObject(o) && typeof o.issuer === 'string' ? URL.parse(o.issuer) : null;

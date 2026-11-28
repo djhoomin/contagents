@@ -12,6 +12,7 @@ import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, ref
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
+import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 type Approval = { from: string; plan: Plan; by: string };
@@ -43,6 +44,26 @@ export async function startServer(configFile: string, log: (line: string) => voi
     } catch (e) { console.error('history cleanup failed:', (e as Error).message); }
   };
   const daily = setInterval(cleanup, 86_400_000);
+
+  // Starts each schedule that came due since its last start. A new schedule waits for its next time, and a time missed while the
+  // server was down or the machine slept runs once when the server catches up. A busy server tries again on the next tick.
+  const stopping = new AbortController();
+  function tick(now = Date.now()) {
+    const config = loadConfig(configFile), started: Promise<unknown>[] = [];
+    // A schedule that is removed and added again later starts fresh instead of catching up.
+    db.prepare('DELETE FROM schedules WHERE name NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(Object.keys(config.schedules)));
+    for (const [name, s] of Object.entries(config.schedules)) {
+      const last = (db.prepare('SELECT last FROM schedules WHERE name = ?').get(name) as { last: number } | undefined)?.last;
+      if (last === undefined) { db.prepare('INSERT INTO schedules (name, last) VALUES (?, ?)').run(name, now); continue; }
+      if (!due(parseCron(s.cron)!, last, now) || active >= boot.maxRuns) continue;
+      db.prepare('UPDATE schedules SET last = ? WHERE name = ?').run(now, name);
+      if (!Object.hasOwn(config.principals, s.principal)) { console.error(`schedule ${name} skipped: principal ${s.principal} is not in the config`); continue; }
+      started.push(start({ name: s.principal }, s.query, stopping.signal, () => {}, (id) => log(`Started run ${id} for schedule ${name}.`))
+        .catch((e) => console.error(`schedule ${name} failed:`, e)));
+    }
+    return Promise.all(started);
+  }
+  const minutely = setInterval(() => { if (ready) try { void tick(); } catch (e) { console.error('schedules failed:', (e as Error).message); } }, 60_000);
 
   async function handle(id: string, who: Who, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string) {
     const principal = who.name;
@@ -311,15 +332,18 @@ export async function startServer(configFile: string, log: (line: string) => voi
     cleanup();
   } catch (e) {
     clearInterval(daily);
+    clearInterval(minutely);
     server.closeAllConnections();
     server.close();
     db.close();
     throw e;
   }
   return {
-    port: boot.port, db, images, runner,
+    port: boot.port, db, images, runner, tick,
     async stop() {
       clearInterval(daily);
+      clearInterval(minutely);
+      stopping.abort();
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
       while (active) await new Promise((r) => setTimeout(r, 100));

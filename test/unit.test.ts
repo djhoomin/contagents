@@ -18,6 +18,7 @@ import { toSpans } from '../src/telemetry.ts';
 import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
 import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
+import { due, matches, parseCron } from '../src/schedule.ts';
 
 const grants: Grants = {
   tools: ['read'], packages: ['jq'], folders: { data: 'ro', out: 'rw' },
@@ -384,4 +385,19 @@ test('rotated keys are fetched once a minute at most and survive a failed fetch'
     await verifyJwt(oidc, jwt('b'));
     assert.equal(hits, 4, 'a failed fetch keeps the last good keys');
   } finally { mock.timers.reset(); idp.closeAllConnections(); idp.close(); }
+});
+
+test('cron times match the right minutes and a missed time counts once', () => {
+  for (const bad of ['* * * *', '60 * * * *', '* * 0 * *', '5-1 * * * *', '*/0 * * * *', 'MON * * * *', '* * * * 8']) assert.equal(parseCron(bad), null, bad);
+  const at = (s: string) => new Date(s);
+  const monday9 = parseCron('0 9 * * 1')!;
+  assert.ok(matches(monday9, at('2026-11-30T09:00:00')));
+  assert.ok(!matches(monday9, at('2026-11-30T09:01:00')) && !matches(monday9, at('2026-12-01T09:00:00')));
+  assert.ok(matches(parseCron('0 0 * * 7')!, at('2026-11-29T00:00:00')), '7 is Sunday');
+  const either = parseCron('0 0 1 * 1')!; // both day fields restricted, so either day matches
+  assert.ok(matches(either, at('2026-12-01T00:00:00')) && matches(either, at('2026-11-30T00:00:00')) && !matches(either, at('2026-12-02T00:00:00')));
+  assert.ok(matches(parseCron('*/15 8-17 * * 1-5')!, at('2026-11-30T17:45:00')));
+  const sunday = at('2026-11-29T12:00:00').getTime(), thursday = at('2026-12-03T12:00:00').getTime();
+  assert.ok(due(monday9, sunday, thursday), 'a Monday missed while the server was down is due');
+  assert.ok(!due(monday9, at('2026-11-30T09:00:00').getTime(), thursday), 'a time already started is not due again');
 });
