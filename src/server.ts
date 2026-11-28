@@ -1,17 +1,18 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { ConfigError, Denied, NeedsAccess, isAdmin, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
+import { handleAdmin } from './admin.ts';
 import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
@@ -34,6 +35,11 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const text = readFileSync(join(ROOT, 'web', file), 'utf8');
     return [url, { type, body: file.endsWith('.ts') ? stripTypeScriptTypes(text) : text }];
   }));
+  // Each setup page is its own file in web/setup/, so the pages are joined into one script and one stylesheet.
+  const setupDir = join(ROOT, 'web', 'setup'), setupFiles = (ext: string) => (existsSync(setupDir) ? readdirSync(setupDir).filter((f) => f.endsWith(ext)).sort() : [])
+    .map((f) => readFileSync(join(setupDir, f), 'utf8'));
+  pages.set('/setup.js', { type: 'text/javascript', body: setupFiles('.ts').map((t) => stripTypeScriptTypes(t)).join('\n') });
+  pages.set('/setup.css', { type: 'text/css', body: setupFiles('.css').join('\n') });
   const telemetry = boot.telemetry && exporter(boot.telemetry, join(dir, 'secrets.env'));
   let active = 0, ready = false;
 
@@ -241,6 +247,24 @@ export async function startServer(configFile: string, log: (line: string) => voi
           await verifyJwt(oidc, t.token);
           return send(200, t);
         } catch (e) { if (!(e instanceof BadToken)) throw e; return send(401, { error: `the refresh was refused because ${e.message}` }); }
+      }
+      // GET /v1/me tells the page who is signed in and whether to show the setup pages. Admin routes need an admin.
+      if ((req.method === 'GET' && url.pathname === '/v1/me') || url.pathname.startsWith('/v1/admin/')) {
+        const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+        const who = token ? await identify(token) : null;
+        if (!who) return send(401, { error: 'invalid credential' });
+        const config = loadConfig(configFile), admin = isAdmin(config, who);
+        if (url.pathname === '/v1/me') return known(config, who) || admin ? send(200, { name: who.name, admin }) : send(403, { error: 'none of your groups has a role here' });
+        if (!admin) return send(403, { error: 'only an admin can change the setup' });
+        let text = '', body: any;
+        for await (const c of req) if ((text += c).length > 262_144) return send(413, { error: 'body is over 256 KB' });
+        if (text) try { body = JSON.parse(text); } catch { return send(400, { error: 'the body is not JSON' }); }
+        const r = await handleAdmin({ configFile, db, who, method: req.method ?? 'GET', path: url.pathname, query: url.searchParams, body, hooks: {
+          tick,
+          // Starts a run in the background as a principal, as a schedule does, and resolves with its ID once it is accepted.
+          run: (as: Who, query: string) => new Promise<string>((ok, fail) => { start(as, query, stopping.signal, () => {}, ok).then((r) => { if (r.code === 429) fail(new Error("too many active runs")); }, fail); }),
+        } });
+        return send(r.code, r.body);
       }
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];

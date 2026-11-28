@@ -5,11 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Contagents</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/setup.css">
   <script src="/app.js" defer></script>
+  <script src="/setup.js" defer></script>
 </head>
 <body>
   <header>
     <h1>Contagents</h1>
+    <nav id="tabs" hidden>
+      <a href="#" id="tab-runs">Runs</a>
+      <a href="#setup" id="tab-setup">Setup</a>
+    </nav>
     <button id="signout" type="button" hidden>Sign out</button>
   </header>
 
@@ -41,6 +47,11 @@
         </table>
         <p id="empty" class="hint" hidden>There are no runs yet.</p>
       </section>
+    </div>
+
+    <div id="setup" hidden>
+      <nav id="setup-nav" aria-label="Setup pages"></nav>
+      <section id="setup-page" aria-live="polite"></section>
     </div>
   </main>
 </body>
