@@ -13,6 +13,7 @@ import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
 import { handleAdmin } from './admin.ts';
+import { health } from './admin/health.ts';
 import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
@@ -249,11 +250,13 @@ export async function startServer(configFile: string, log: (line: string) => voi
         } catch (e) { if (!(e instanceof BadToken)) throw e; return send(401, { error: `the refresh was refused because ${e.message}` }); }
       }
       // GET /v1/me tells the page who is signed in and whether to show the setup pages. Admin routes need an admin.
-      if ((req.method === 'GET' && url.pathname === '/v1/me') || url.pathname.startsWith('/v1/admin/')) {
+      if ((req.method === 'GET' && (url.pathname === '/v1/me' || url.pathname === '/v1/health')) || url.pathname.startsWith('/v1/admin/')) {
         const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
         const who = token ? await identify(token) : null;
         if (!who) return send(401, { error: 'invalid credential' });
         const config = loadConfig(configFile), admin = isAdmin(config, who);
+        // GET /v1/health tells anyone with a role only whether the setup checks pass, because the checks show paths and hostnames.
+        if (url.pathname === '/v1/health') return known(config, who) || admin ? send(200, { ok: (await health(configFile)).ok }) : send(403, { error: 'none of your groups has a role here' });
         if (url.pathname === '/v1/me') return known(config, who) || admin ? send(200, { name: who.name, admin }) : send(403, { error: 'none of your groups has a role here' });
         if (!admin) return send(403, { error: 'only an admin can change the setup' });
         let text = '', body: any;
@@ -353,6 +356,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (removed) log(`Removed ${removed} unused ${removed === 1 ? 'image' : 'images'} from the cold store.`);
     } catch (e) { console.error('image cleanup failed:', (e as Error).message); }
     ready = true;
+    // The checks run once the base image exists, so the folder checks can run in a container.
+    void health(configFile, true);
     cleanup();
   } catch (e) {
     clearInterval(daily);
