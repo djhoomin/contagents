@@ -35,7 +35,9 @@ export function diff(a: any, b: any, path = ''): Diff[] {
   if (obj(a) && obj(b)) return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((k) => diff(a[k], b[k], path ? `${path}.${k}` : k));
   if (JSON.stringify(a) === JSON.stringify(b)) return [];
   if (path.endsWith('.tokenSha256')) return [{ path, ...(a !== undefined && { before: 'a token' }), ...(b !== undefined && { after: 'a new token' }) }];
-  return [{ path, ...(a !== undefined && { before: a }), ...(b !== undefined && { after: b }) }];
+  // A whole principal added or removed carries its hash inside the value, so the hash is hidden there too.
+  const hide = (v: unknown) => JSON.parse(JSON.stringify(v, (k, x) => (k === 'tokenSha256' ? 'a token' : x)));
+  return [{ path, ...(a !== undefined && { before: hide(a) }), ...(b !== undefined && { after: hide(b) }) }];
 }
 
 const adminFields = (raw: any) => JSON.stringify([

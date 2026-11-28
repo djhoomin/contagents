@@ -1,0 +1,6 @@
+.token-once { border: 1px solid var(--wait); border-radius: 6px; padding: 8px 12px; margin: 0 0 16px; }
+.token-once h3 { font-size: 14px; margin: 8px 0 4px; }
+.token-once pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+table.people tbody tr { cursor: default; }
+table.people td.actions { white-space: nowrap; }
+table.people td.actions button { margin: 0 4px 0 0; padding: 2px 8px; }
