@@ -271,6 +271,14 @@ export async function startServer(configFile: string, log: (line: string) => voi
           tick,
           // Starts a run in the background as a principal, as a schedule does, and resolves with its ID once it is accepted.
           run: (as: Who, query: string) => new Promise<string>((ok, fail) => { start(as, query, stopping.signal, () => {}, ok).then((r) => { if (r.code === 429) fail(new Error("too many active runs")); }, fail); }),
+          // Restarts only the broker so it learns new services and secrets. Runs reach the broker over their own networks, so it waits until none are active,
+          // and other requests get a 503 while it restarts so no run starts against a missing broker.
+          restartBroker: async (): Promise<string | null> => {
+            if (active) return `${active} ${active === 1 ? 'run is' : 'runs are'} active, so restart the broker when they finish`;
+            ready = false;
+            try { await runner.restartBroker(loadConfig(configFile), join(dir, 'state'), existsSync(join(dir, 'secrets.env')) ? join(dir, 'secrets.env') : null); } finally { ready = true; }
+            return null;
+          },
         } });
         return send(r.code, r.body);
       }
