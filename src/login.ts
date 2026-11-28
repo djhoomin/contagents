@@ -34,7 +34,8 @@ export async function login(name?: string): Promise<boolean> {
     const token = p.token === 'id' ? t.id_token : t.access_token;
     if (typeof token !== 'string') { console.error(`${pick} sent no ${p.token} token.`); return false; }
     save({ provider: pick, clientId: p.clientId, tokenEndpoint: meta.token_endpoint, kind: p.token, token, refresh: t.refresh_token, expires: expiry(token) });
-    console.log(`Signed in with ${pick}.`);
+    const sub = (() => { try { return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub; } catch { return undefined; } })();
+    console.log(`Signed in with ${pick}${sub ? ` as ${pick}:${sub}, which is the name to use as an agent's owner` : ''}.`);
     return true;
   }
   console.error('The code expired before it was confirmed. Run "contagents login" again.');

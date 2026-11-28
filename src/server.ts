@@ -7,7 +7,7 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
@@ -257,6 +257,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
         const proposed = row && JSON.parse(row.detail ?? '{}').proposed;
         if (!proposed) return send(404, { error: 'this run has no access waiting for approval' });
         if (Date.now() - row.at - row.ms > APPROVAL_MS) return send(410, { error: 'the approval expired, so run the query again' });
+        // A person can only pass on access they hold, which matters for an owner whose roles come from their groups.
+        try { authorize(proposed, grantsFor(loadConfig(configFile), who)); } catch (e) { if (e instanceof Denied) return send(403, { error: `you cannot approve access you do not have yourself: ${e.message}` }); throw e; }
         // An approval works once, even when two arrive together.
         if (!db.prepare("UPDATE runs SET status = 'approved' WHERE id = ? AND status = 'needs_access'").run(approve).changes) return send(409, { error: 'this access was already approved' });
         [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? undefined, row.principal === principal ? who : { name: row.principal }];
@@ -281,8 +283,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
       }, approved, session);
       if (streaming && res.headersSent) { line({ type: 'result', code: r.code, ...r.body }); res.end(); } else send(r.code, r.body);
     } catch (e) {
-      console.error(e);
-      if (res.headersSent) res.destroy(); else send(500, { error: 'internal error' });
+      // The message names the file and line for the server log, but it can quote the config, so the caller only learns where to look.
+      console.error(e instanceof ConfigError ? e.message : e);
+      if (res.headersSent) res.destroy(); else send(500, { error: e instanceof ConfigError ? 'the server config has an error, so run "contagents doctor" on the server' : 'internal error' });
     }
   }
 

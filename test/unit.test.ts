@@ -15,7 +15,7 @@ import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
+import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
 import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 
@@ -204,6 +204,12 @@ test('config loading fails closed', () => {
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);
+  const withOwner = load({ ...people({ owner: 'kc:alice', roles: ['r', 's'] }), oidc: { kc: { issuer: 'https://id.example', clientId: 'cli', roles: {} } } });
+  assert.equal(withOwner.principals.bot.owner, 'kc:alice');
+  assert.throws(() => load(people({ owner: 'kc:alice' })), /owner that is a person/, 'an unknown provider is not an owner');
+  const broken = join(dir, 'broken.json');
+  writeFileSync(broken, '{\n "roles": {}\n "principals": {}\n}');
+  assert.throws(() => loadConfig(broken), (e: Error) => e instanceof ConfigError && e.message.includes(broken) && /line 3/.test(e.message));
   const sso = (o: object) => load({ roles: { r: {}, s: {} }, oidc: { kc: { issuer: 'https://id.example', clientId: 'cli', roles: { analysts: ['r'] }, ...o } } });
   const withSso = sso({});
   assert.deepEqual(rolesOf(withSso, { name: 'kc:1', oidc: { issuer: 'kc', values: ['analysts', 'other'] } }), ['r']);

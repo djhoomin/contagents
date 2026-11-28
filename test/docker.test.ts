@@ -544,10 +544,26 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     assert.equal((await fetch('http://127.0.0.1:18787/v1/login/callback?state=forged&code=c1', { redirect: 'manual' })).headers.get('location'), '/#signin-failed');
     assert.equal(jwksHits, 1, 'the keys are fetched once and cached');
 
+    // A person who signs in through the provider can own an agent, and can only approve access they hold.
+    Object.assign(config.roles, { basic: { tools: ['read', 'bash'] } });
+    Object.assign(config.oidc.kc.roles, { visitors: ['basic'] });
+    config.principals.agent.owner = 'kc:alice';
+    save();
+    [plan, plan2, calls, calls2, planners, agents] = [P(), P({ folders: { ro: 'ro' } }), [ask], [], 0, 0];
+    const stopped = (await runTool({ query: 'needs more for alice' })).last.result.structuredContent;
+    assert.equal(stopped.status, 'needs_access', JSON.stringify(stopped));
+    assert.equal((await approve(stopped.run_id)).code, 404, 'the old owner no longer sees it');
+    const short = await approve(stopped.run_id, jwt({ groups: ['visitors'] }));
+    assert.deepEqual([short.code, /do not have yourself/.test(short.error)], [403, true], JSON.stringify(short));
+    [calls2, agents] = [[bash('cat ro/a.txt')], 1];
+    const approved = await approve(stopped.run_id, jwt({ groups: ['analysts'] }));
+    assert.deepEqual([approved.code, approved.answer, approved.approved_by], [200, 'readable', 'kc:alice'], JSON.stringify(approved));
+    calls2 = [];
+
     config.oidc.kc.roles = {};
     save();
     assert.equal((await run(undefined, jwt({ groups: ['analysts'] }))).code, 403, 'removing the mapping denies the next run');
-  } finally { delete config.oidc; save(); idp.closeAllConnections(); idp.close(); }
+  } finally { delete config.oidc; delete config.roles.basic; config.principals.agent.owner = 'me'; save(); idp.closeAllConnections(); idp.close(); }
 });
 
 async function mcp(method: string, params: any = {}, o: { token?: string; version?: string; headers?: Record<string, string>; raw?: string; signal?: AbortSignal; accept?: string } = {}) {

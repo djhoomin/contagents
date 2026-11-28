@@ -29,7 +29,8 @@ export type Config = {
   // Tools a person wrote or reviewed, pinned by the SHA-256 of tool.ts in tools/<sha256>/ next to the config. dir and problem are set by loadConfig.
   tools: Record<string, { sha256: string; description: string; packages?: string[]; dir?: string; problem?: string }>;
   roles: Record<string, Partial<Grants>>;
-  // An agent principal has an owner, the person who approves its extra access. Its roles must be a subset of the owner's.
+  // An agent principal has an owner, the person who approves its extra access. Its roles must be a subset of a static owner's. An owner who signs in
+  // through a provider is named <provider>:<sub>, and because their roles come from their groups, the server checks them when they approve.
   principals: Record<string, { tokenSha256: string; roles: string[]; owner?: string }>;
   // People who sign in with an OIDC provider get roles from a claim such as groups, so the provider's groups decide their access.
   oidc: Record<string, Oidc>;
@@ -43,6 +44,7 @@ export type Who = { name: string; oidc?: { issuer: string; values: string[] } };
 
 export class Denied extends Error {}
 export class NeedsAccess extends Error {}
+export class ConfigError extends Error {}
 export const TOOLS = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'];
 const RESERVED = [...TOOLS, 'service_request', 'request_access'];
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -55,7 +57,7 @@ export const folderOf = (key: string) => key.split('/')[0];
 export const covers = (outer: string, key: string) => key === outer || key.startsWith(`${outer}/`);
 
 function must(ok: unknown, message: string): asserts ok {
-  if (!ok) throw new Error(`config: ${message}`);
+  if (!ok) throw new ConfigError(`config: ${message}`);
 }
 
 export function validRule(r: any): r is ServiceRule {
@@ -68,7 +70,8 @@ const strings = (v: any): v is string[] => Array.isArray(v) && v.every((x) => ty
 const keysAre = (o: object, allowed: string[]) => Object.keys(o).every((k) => allowed.includes(k));
 
 export function loadConfig(file: string): Config {
-  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  let raw;
+  try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new ConfigError(`${file} is not valid JSON: ${(e as Error).message}`); }
   const c: Config = {
     instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
     packages: {}, folders: {}, services: {}, tools: {}, oidc: {}, ...raw,
@@ -133,7 +136,7 @@ export function loadConfig(file: string): Config {
   for (const [n, p] of Object.entries(c.principals)) {
     must(/^[0-9a-f]{64}$/.test(p.tokenSha256), `principal ${n} needs a SHA-256 hex token hash`);
     must(strings(p.roles) && p.roles.every((r) => has(c.roles, r)), `principal ${n} names an unknown role`);
-    if (p.owner !== undefined) {
+    if (p.owner !== undefined && !(typeof p.owner === 'string' && has(c.oidc, p.owner.split(':')[0]) && /^[^:]+:.+$/.test(p.owner))) {
       const o = typeof p.owner === 'string' && has(c.principals, p.owner) ? c.principals[p.owner] : undefined;
       must(o && o.owner === undefined && p.owner !== n, `principal ${n} needs an owner that is a person, not an agent`);
       must(p.roles.every((r) => o!.roles.includes(r)), `principal ${n} has a role its owner ${p.owner} lacks`);
