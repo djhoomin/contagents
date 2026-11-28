@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { docker, quiet } from './docker.ts';
-import { configPath, home, secretNames } from './home.ts';
+import { configPath, secretNames } from './home.ts';
 import { ROOT, baseFingerprint, baseRepo } from './images.ts';
 import { loadConfig, type Config } from './policy.ts';
 
-type Check = { ok: boolean; what: string; fix?: string; warn?: boolean };
+export type Check = { ok: boolean; what: string; fix?: string; warn?: boolean };
 const linux = process.platform === 'linux';
 
 export async function checkDocker(): Promise<Check[]> {
@@ -28,12 +28,13 @@ export async function checkDocker(): Promise<Check[]> {
   return out;
 }
 
-export async function checkConfig(): Promise<Check[]> {
+// The server passes its own config file. The secrets and token files sit next to it, as they do in the home folder.
+export async function checkConfig(file = configPath()): Promise<Check[]> {
   const out: Check[] = [];
   let c: Config;
-  if (!existsSync(configPath())) return [{ ok: false, what: `config at ${configPath()}`, fix: 'Run "contagents setup".' }];
-  try { c = loadConfig(configPath()); } catch (e) { return [{ ok: false, what: 'config is valid', fix: (e as Error).message }]; }
-  out.push({ ok: true, what: `config at ${configPath()}` });
+  if (!existsSync(file)) return [{ ok: false, what: `config at ${file}`, fix: 'Run "contagents setup".' }];
+  try { c = loadConfig(file); } catch (e) { return [{ ok: false, what: 'config is valid', fix: (e as Error).message }]; }
+  out.push({ ok: true, what: `config at ${file}` });
   if (c.runtime) {
     const runtimes = Object.keys(JSON.parse(await docker(['info', '-f', '{{json .Runtimes}}']).catch(() => '{}')));
     out.push({ ok: runtimes.includes(c.runtime), what: `Docker has the ${c.runtime} runtime`, fix: 'Install gVisor as the README describes, or remove "runtime" from the config.' });
@@ -43,8 +44,8 @@ export async function checkConfig(): Promise<Check[]> {
   if (c.maxImageDays && made) out.push({ ok: made >= Date.now() - c.maxImageDays * 86_400_000, warn: true, what: `the pinned base image is newer than ${c.maxImageDays} days`,
     fix: 'Run "scripts/bump-base.sh" to pick up operating system patches, then restart the server.' });
   out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
-  const secrets = join(home(), 'secrets.env'), names = secretNames(secrets);
-  for (const f of [secrets, join(home(), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });
+  const secrets = join(dirname(file), 'secrets.env'), names = secretNames(secrets);
+  for (const f of [secrets, join(dirname(file), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });
   const roles = Object.values(c.principals).flatMap((p) => p.roles).map((r) => c.roles[r]);
   const used = new Set(roles.flatMap((r) => Object.keys(r.services ?? {})));
   const needed = [...new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv)), ...[...used].map((s) => c.services[s].auth?.secretEnv)].filter((n) => n !== undefined);
