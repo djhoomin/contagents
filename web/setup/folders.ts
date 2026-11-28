@@ -12,13 +12,14 @@
   ];
   const usedBy = (names: string[]) => (names.length ? names.join(', ') : 'Not used');
 
-  // Sends one change and redraws on success. A 409 means the file changed since the page read it, so the page offers a reload.
+  // Sends one change and redraws on success. A 409 means the file changed since the page read it, so Reload redraws the whole page
+  // from the file and drops what was typed, which would otherwise overwrite the newer change.
   async function send(box: HTMLElement, path: string, method: string, body: object, draw: () => Promise<void>, done: string): Promise<void> {
     const r = await adminCall(path, method, body);
     if (r.ok) { await draw(); notify(box, done); return; }
     if (r.status !== 409) { notify(box, r.body.error || `The server replied ${r.status}.`, true); return; }
     notify(box, 'The config changed elsewhere.', true);
-    box.querySelector(':scope > .form-status')!.append(' ', el('button', { type: 'button', class: 'secondary', onclick: () => draw().then(() => notify(box, 'Reloaded.')) }, 'Reload'));
+    box.querySelector(':scope > .form-status')!.append(' ', el('button', { type: 'button', class: 'secondary', onclick: () => route() }, 'Reload'));
   }
   const input = (props: Record<string, string> = {}) => el('input', props) as HTMLInputElement;
   function pick(value: string, label: string): HTMLSelectElement {
