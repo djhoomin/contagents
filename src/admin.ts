@@ -90,15 +90,16 @@ const core: Route = (ctx) => {
   }
 };
 
-// Each setup page keeps its routes in its own file under src/admin/, exporting `route`. They are found at startup so pages stay independent.
+// Each setup page keeps its routes in its own file under src/admin/, exporting `route`. They are loaded on the first admin request,
+// because a route file imports change() from this module and a top-level load here would wait on itself.
 const dir = join(import.meta.dirname, 'admin');
-const routes: Route[] = [core, ...(existsSync(dir)
-  ? await Promise.all(readdirSync(dir).filter((f) => f.endsWith('.ts')).sort().map(async (f) => (await import(join(dir, f))).route as Route))
-  : [])];
+let routes: Promise<Route[]> | undefined;
+const load = () => (routes ??= Promise.all((existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.ts')).sort() : [])
+  .map(async (f) => (await import(join(dir, f))).route as Route)).then((found) => [core, ...found]));
 
 export async function handleAdmin(ctx: Ctx): Promise<Reply> {
   try {
-    for (const r of routes) { const reply = await r(ctx); if (reply) return reply; }
+    for (const r of await load()) { const reply = await r(ctx); if (reply) return reply; }
     return { code: 404, body: { error: 'not found' } };
   } catch (e) {
     if (e instanceof Conflict) return { code: 409, body: { error: e.message } };
