@@ -32,15 +32,19 @@ export type Config = {
   roles: Record<string, Partial<Grants>>;
   // An agent principal has an owner, the person who approves its extra access. Its roles must be a subset of a static owner's. An owner who signs in
   // through a provider is named <provider>:<sub>, and because their roles come from their groups, the server checks them when they approve.
-  principals: Record<string, { tokenSha256: string; roles: string[]; owner?: string }>;
+  // An admin may read and change the config from the dashboard. Admin access is set only in the file, and never on an agent.
+  principals: Record<string, { tokenSha256: string; roles: string[]; owner?: string; admin?: boolean }>;
   // People who sign in with an OIDC provider get roles from a claim such as groups, so the provider's groups decide their access.
   oidc: Record<string, Oidc>;
   // Runs the server starts by itself. The principal is checked on every tick, so removing it stops its schedules without breaking the config.
-  schedules: Record<string, { principal: string; query: string; cron: string }>;
+  // A paused schedule does not run, and it does not catch up on the times it missed when it is resumed.
+  schedules: Record<string, { principal: string; query: string; cron: string; paused?: boolean }>;
 };
 export type Oidc = {
   issuer: string; clientId: string; audience?: string; token?: 'id' | 'access'; scopes?: string[]; algorithms?: string[]; claim?: string;
   roles: Record<string, string[]>;
+  // The group whose members are admins. Members can give themselves any access, so name a small group.
+  admin?: string;
 };
 // A caller is a static principal, or an OIDC subject with the claim values its token carried.
 export type Who = { name: string; oidc?: { issuer: string; values: string[] } };
@@ -139,6 +143,7 @@ export function loadConfig(file: string): Config {
   for (const [n, p] of Object.entries(c.principals)) {
     must(/^[0-9a-f]{64}$/.test(p.tokenSha256), `principal ${n} needs a SHA-256 hex token hash`);
     must(strings(p.roles) && p.roles.every((r) => has(c.roles, r)), `principal ${n} names an unknown role`);
+    must(p.admin === undefined || (typeof p.admin === 'boolean' && !(p.admin && p.owner !== undefined)), `principal ${n} has an admin flag that is not true or false, or is an agent marked as admin`);
     if (p.owner !== undefined && !(typeof p.owner === 'string' && has(c.oidc, p.owner.split(':')[0]) && /^[^:]+:.+$/.test(p.owner))) {
       const o = typeof p.owner === 'string' && has(c.principals, p.owner) ? c.principals[p.owner] : undefined;
       must(o && o.owner === undefined && p.owner !== n, `principal ${n} needs an owner that is a person, not an agent`);
@@ -146,13 +151,15 @@ export function loadConfig(file: string): Config {
     }
   }
   for (const [n, s] of Object.entries(c.schedules)) {
-    must(isObject(s) && keysAre(s, ['principal', 'query', 'cron']) && typeof s.principal === 'string' && typeof s.query === 'string' && !!s.query.trim()
+    must(isObject(s) && keysAre(s, ['principal', 'query', 'cron', 'paused']) && typeof s.principal === 'string' && typeof s.query === 'string' && !!s.query.trim()
       && typeof s.cron === 'string' && parseCron(s.cron), `schedule ${n} needs a principal, a query and a five-field cron time`);
+    must(s.paused === undefined || typeof s.paused === 'boolean', `schedule ${n} has a paused flag that is not true or false`);
   }
   for (const [n, o] of Object.entries(c.oidc)) {
     const url = isObject(o) && typeof o.issuer === 'string' ? URL.parse(o.issuer) : null;
     must(url && (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.test(url.hostname))), `oidc ${n} needs an https issuer, or http on a loopback host for testing`);
-    must(keysAre(o, ['issuer', 'clientId', 'audience', 'token', 'scopes', 'algorithms', 'claim', 'roles']) && typeof o.clientId === 'string' && !!o.clientId
+    must(keysAre(o, ['issuer', 'clientId', 'audience', 'token', 'scopes', 'algorithms', 'claim', 'roles', 'admin']) && typeof o.clientId === 'string' && !!o.clientId
+      && (o.admin === undefined || (typeof o.admin === 'string' && !!o.admin))
       && (o.audience === undefined || typeof o.audience === 'string') && (o.token === undefined || ['id', 'access'].includes(o.token))
       && (o.scopes === undefined || strings(o.scopes)) && (o.claim === undefined || (typeof o.claim === 'string' && !!o.claim))
       && (o.algorithms === undefined || (strings(o.algorithms) && o.algorithms.every((a) => ALGORITHMS.includes(a)))), `oidc ${n} needs a clientId and valid optional fields`);
@@ -169,6 +176,12 @@ export function rolesOf(c: Config, who: Who): string[] {
   if (!who.oidc) return has(c.principals, who.name) ? c.principals[who.name].roles : [];
   const map = has(c.oidc, who.oidc.issuer) ? c.oidc[who.oidc.issuer].roles : {};
   return [...new Set(who.oidc.values.flatMap((v) => (has(map, v) ? map[v] : [])))];
+}
+// A static principal marked admin, or a provider user in that provider's admin group.
+export function isAdmin(c: Config, who: Who): boolean {
+  if (!who.oidc) return has(c.principals, who.name) && c.principals[who.name].admin === true;
+  const group = has(c.oidc, who.oidc.issuer) ? c.oidc[who.oidc.issuer].admin : undefined;
+  return !!group && who.oidc.values.includes(group);
 }
 export const known = (c: Config, who: Who) => (who.oidc ? rolesOf(c, who).length > 0 : has(c.principals, who.name));
 

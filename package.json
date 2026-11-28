@@ -11,8 +11,8 @@
   },
   "scripts": {
     "check": "tsc -p . && tsc -p web",
-    "test": "npm run check && node --test test/unit.test.ts test/docker.test.ts",
-    "test:unit": "node --test test/unit.test.ts"
+    "test": "npm run check && node --test test/*.test.ts",
+    "test:unit": "node --test $(ls test/*.test.ts | grep -v docker)"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

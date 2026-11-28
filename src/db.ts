@@ -18,10 +18,13 @@ export function openDb(file: string) {
       PRIMARY KEY (run_id, seq)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS plans (key TEXT PRIMARY KEY, plan TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS schedules (name TEXT PRIMARY KEY, last INTEGER NOT NULL) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS config_changes (at INTEGER NOT NULL, principal TEXT NOT NULL, note TEXT, changes TEXT NOT NULL);
   `);
   // Images from before expiry have no build time, so 0 marks them as old and they are rebuilt once.
   if (!(db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).some((c) => c.name === 'session')) db.exec('ALTER TABLE runs ADD COLUMN session TEXT');
   if (!(db.prepare('PRAGMA table_info(images)').all() as { name: string }[]).some((c) => c.name === 'built')) db.exec('ALTER TABLE images ADD COLUMN built INTEGER NOT NULL DEFAULT 0');
+  // The run each schedule last started, so the schedules page can link to it.
+  if (!(db.prepare('PRAGMA table_info(schedules)').all() as { name: string }[]).some((c) => c.name === 'run_id')) db.exec('ALTER TABLE schedules ADD COLUMN run_id TEXT');
   return db;
 }
 export type Db = ReturnType<typeof openDb>;

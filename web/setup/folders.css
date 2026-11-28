@@ -1,0 +1,4 @@
+.sub-row { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+.sub-row > span, .sub-row > input { flex: 1; }
+.sub-row button, td.actions button { margin-top: 0; }
+td.actions { white-space: nowrap; }

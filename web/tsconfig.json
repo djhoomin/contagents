@@ -6,7 +6,8 @@
       "dom",
       "dom.iterable"
     ],
-    "types": []
+    "types": [],
+    "moduleDetection": "legacy"
   },
   "include": [
     "."

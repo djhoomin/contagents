@@ -168,12 +168,67 @@ function setFollowUp(view: View | null): void {
   if (followUp) $('query').focus();
 }
 
+// The setup pages live in web/setup/, one file each, and register themselves with setupPage(). They share these helpers.
+type SetupPage = { id: string; title: string; render: (box: HTMLElement) => Promise<void> | void };
+const setupPages: SetupPage[] = [];
+let admin = false;
+function setupPage(p: SetupPage): void { setupPages.push(p); }
+// Calls an admin route and returns the status with the parsed body, so a page can show the server's message.
+async function adminCall(path: string, method = 'GET', body?: unknown): Promise<{ ok: boolean; status: number; body: any }> {
+  const r = await api(path, { method, ...(body !== undefined && { body: JSON.stringify(body) }) });
+  return { ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) };
+}
+// The config as written in the file, without token hashes, and the version to send back with a change.
+async function getConfig(): Promise<{ config: any; version: string }> {
+  const r = await adminCall('/v1/admin/config');
+  if (!r.ok) throw new Error(r.body.error || `The server replied ${r.status}.`);
+  return r.body;
+}
+// Sends the whole config back. A 409 means someone changed the file since the page read it.
+async function saveConfig(config: any, version: string): Promise<{ ok: boolean; error?: string; version?: string }> {
+  const r = await adminCall('/v1/admin/config', 'PUT', { config, version });
+  return r.ok ? { ok: true, version: r.body.version } : { ok: false, error: r.body.error || `The server replied ${r.status}.` };
+}
+// A form message under a page, shown as text so a server message cannot add markup.
+function notify(box: HTMLElement, text: string, error = false): void {
+  let p = box.querySelector<HTMLElement>(':scope > .form-status');
+  if (!p) { p = el('p', { class: 'form-status', role: 'status' }); box.append(p); }
+  p.className = `form-status ${error ? 'error' : 'ok-text'}`;
+  p.textContent = text;
+}
+
+// The hash picks the view: #setup/<page> shows a setup page, and anything else shows the runs.
+function route(): void {
+  const m = /^#setup(?:\/([a-z-]+))?$/.exec(location.hash);
+  const onSetup = !!m && admin && setupPages.length > 0;
+  $('app').hidden = onSetup;
+  $('setup').hidden = !onSetup;
+  $('tab-runs').setAttribute('aria-current', onSetup ? 'false' : 'page');
+  $('tab-setup').setAttribute('aria-current', onSetup ? 'page' : 'false');
+  if (!onSetup) return;
+  const page = setupPages.find((p) => p.id === m![1]) ?? setupPages[0];
+  $('setup-nav').replaceChildren(...setupPages.map((p) => el('a', { href: `#setup/${p.id}`, 'aria-current': p === page ? 'page' : 'false' }, p.title)));
+  const box = $('setup-page');
+  box.replaceChildren(el('h2', {}, page.title));
+  Promise.resolve(page.render(box)).catch((e) => notify(box, (e as Error).message, true));
+}
+
+async function loadMe(): Promise<void> {
+  const r = await api('/v1/me').catch(() => null);
+  admin = !!(r?.ok && (await r.json()).admin);
+  $('tabs').hidden = !admin;
+  route();
+}
+
 function signOut(message = ''): void {
   token = '';
   clearTimeout(renewTimer);
   try { sessionStorage.removeItem(KEY); sessionStorage.removeItem(RENEW); } catch { /* nothing kept */ }
   clearInterval(poll);
   $('app').hidden = true;
+  $('setup').hidden = true;
+  $('tabs').hidden = true;
+  admin = false;
   $('signout').hidden = true;
   $('signin').hidden = false;
   $('signin-error').textContent = message;
@@ -185,6 +240,7 @@ function signIn(): void {
   $('signout').hidden = false;
   loadRuns();
   openLinkedRun();
+  void loadMe();
 }
 
 // An agent hands its owner a link such as /#run=<id>, which opens that run with its Allow button.
@@ -192,7 +248,7 @@ function openLinkedRun(): void {
   const id = /^#run=([0-9a-f]{16})$/.exec(location.hash)?.[1];
   if (id && token) show(id);
 }
-window.addEventListener('hashchange', openLinkedRun);
+window.addEventListener('hashchange', () => { if (token) { route(); openLinkedRun(); } });
 
 // Providers on the server sign in through the browser. The page keeps a linked run across the round trip.
 async function listProviders(): Promise<void> {

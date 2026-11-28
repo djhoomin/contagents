@@ -581,11 +581,39 @@ test('a schedule starts its run at its time as its principal, once, and stops wi
     await app.tick(monday + 3 * day); // the Monday was missed, so it runs once on catching up
     await app.tick(monday + 3 * day + 60_000);
     assert.deepEqual(runs(), [{ principal: 'me', status: 'ok' }]);
-    config.schedules.weekly.principal = 'gone';
+    const runId = (app.db.prepare("SELECT id FROM runs WHERE query = 'weekly summary'").get() as { id: string }).id;
+    assert.equal((app.db.prepare("SELECT run_id FROM schedules WHERE name = 'weekly'").get() as { run_id: string }).run_id, runId, 'the schedule keeps its last run');
+    config.schedules.weekly.paused = true;
     save();
     await app.tick(monday + 7 * day);
+    assert.equal(runs().length, 1, 'a paused schedule does not run');
+    delete config.schedules.weekly.paused;
+    save();
+    await app.tick(monday + 7 * day + 60_000);
+    assert.equal(runs().length, 1, 'a resumed schedule does not catch up');
+    config.schedules.weekly.principal = 'gone';
+    save();
+    await app.tick(monday + 14 * day);
     assert.equal(runs().length, 1, 'a removed principal stops its schedule');
   } finally { delete config.schedules; save(); }
+});
+
+test('the setup pages are served, and only an admin reaches the admin routes', async () => {
+  const get = (path: string, token: string) => fetch(`http://127.0.0.1:18787${path}`, { headers: { authorization: `Bearer ${token}` } });
+  assert.deepEqual(await (await get('/v1/me', 'tok')).json(), { name: 'me', admin: false });
+  assert.equal((await get('/v1/admin/config', 'tok')).status, 403);
+  assert.equal((await get('/v1/admin/config', 'nope')).status, 401);
+  try {
+    config.principals.me.admin = true;
+    save();
+    assert.deepEqual(await (await get('/v1/me', 'tok')).json(), { name: 'me', admin: true });
+    const r = await (await get('/v1/admin/config', 'tok')).json() as any;
+    assert.equal(r.config.principals.me.hasToken, true);
+    assert.ok(!JSON.stringify(r).includes(hashToken('tok')));
+    const js = await fetch('http://127.0.0.1:18787/setup.js');
+    assert.equal(js.status, 200);
+    assert.match(await js.text(), /setupPage\(/);
+  } finally { delete config.principals.me.admin; save(); }
 });
 
 async function mcp(method: string, params: any = {}, o: { token?: string; version?: string; headers?: Record<string, string>; raw?: string; signal?: AbortSignal; accept?: string } = {}) {

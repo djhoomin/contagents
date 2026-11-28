@@ -1,0 +1,6 @@
+.idp-table tbody tr { cursor: default; }
+.idp-actions { white-space: nowrap; }
+.idp-actions button { margin: 0 4px 0 0; }
+.idp-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 8px; }
+.idp-group > input { width: 200px; }
+.idp-group button { margin-top: 0; }

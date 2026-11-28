@@ -1,17 +1,19 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { ConfigError, Denied, NeedsAccess, isAdmin, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
+import { handleAdmin } from './admin.ts';
+import { health } from './admin/health.ts';
 import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
@@ -34,6 +36,12 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const text = readFileSync(join(ROOT, 'web', file), 'utf8');
     return [url, { type, body: file.endsWith('.ts') ? stripTypeScriptTypes(text) : text }];
   }));
+  // Each setup page is its own file in web/setup/, so the pages are joined into one script and one stylesheet.
+  const setupDir = join(ROOT, 'web', 'setup'), setupFiles = (ext: string) => (existsSync(setupDir) ? readdirSync(setupDir).filter((f) => f.endsWith(ext)).sort() : [])
+    .map((f) => readFileSync(join(setupDir, f), 'utf8'));
+  // Strict mode keeps a function declared inside a page's block private to it, where a classic script would make it global.
+  pages.set('/setup.js', { type: 'text/javascript', body: `'use strict';\n${setupFiles('.ts').map((t) => stripTypeScriptTypes(t)).join('\n')}` });
+  pages.set('/setup.css', { type: 'text/css', body: setupFiles('.css').join('\n') });
   const telemetry = boot.telemetry && exporter(boot.telemetry, join(dir, 'secrets.env'));
   let active = 0, ready = false;
 
@@ -55,10 +63,15 @@ export async function startServer(configFile: string, log: (line: string) => voi
     for (const [name, s] of Object.entries(config.schedules)) {
       const last = (db.prepare('SELECT last FROM schedules WHERE name = ?').get(name) as { last: number } | undefined)?.last;
       if (last === undefined) { db.prepare('INSERT INTO schedules (name, last) VALUES (?, ?)').run(name, now); continue; }
+      // A paused schedule keeps its last start moving, so the times it missed are not run when it is resumed.
+      if (s.paused) { db.prepare('UPDATE schedules SET last = ? WHERE name = ?').run(now, name); continue; }
       if (!due(parseCron(s.cron)!, last, now) || active >= boot.maxRuns) continue;
       db.prepare('UPDATE schedules SET last = ? WHERE name = ?').run(now, name);
       if (!Object.hasOwn(config.principals, s.principal)) { console.error(`schedule ${name} skipped: principal ${s.principal} is not in the config`); continue; }
-      started.push(start({ name: s.principal }, s.query, stopping.signal, () => {}, (id) => log(`Started run ${id} for schedule ${name}.`))
+      started.push(start({ name: s.principal }, s.query, stopping.signal, () => {}, (id) => {
+        db.prepare('UPDATE schedules SET run_id = ? WHERE name = ?').run(id, name);
+        log(`Started run ${id} for schedule ${name}.`);
+      })
         .catch((e) => console.error(`schedule ${name} failed:`, e)));
     }
     return Promise.all(started);
@@ -242,6 +255,34 @@ export async function startServer(configFile: string, log: (line: string) => voi
           return send(200, t);
         } catch (e) { if (!(e instanceof BadToken)) throw e; return send(401, { error: `the refresh was refused because ${e.message}` }); }
       }
+      // GET /v1/me tells the page who is signed in and whether to show the setup pages. Admin routes need an admin.
+      if ((req.method === 'GET' && (url.pathname === '/v1/me' || url.pathname === '/v1/health')) || url.pathname.startsWith('/v1/admin/')) {
+        const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+        const who = token ? await identify(token) : null;
+        if (!who) return send(401, { error: 'invalid credential' });
+        const config = loadConfig(configFile), admin = isAdmin(config, who);
+        // GET /v1/health tells anyone with a role only whether the setup checks pass, because the checks show paths and hostnames.
+        if (url.pathname === '/v1/health') return known(config, who) || admin ? send(200, { ok: (await health(configFile)).ok }) : send(403, { error: 'none of your groups has a role here' });
+        if (url.pathname === '/v1/me') return known(config, who) || admin ? send(200, { name: who.name, admin }) : send(403, { error: 'none of your groups has a role here' });
+        if (!admin) return send(403, { error: 'only an admin can change the setup' });
+        let text = '', body: any;
+        for await (const c of req) if ((text += c).length > 262_144) return send(413, { error: 'body is over 256 KB' });
+        if (text) try { body = JSON.parse(text); } catch { return send(400, { error: 'the body is not JSON' }); }
+        const r = await handleAdmin({ configFile, db, who, method: req.method ?? 'GET', path: url.pathname, query: url.searchParams, body, hooks: {
+          tick,
+          // Starts a run in the background as a principal, as a schedule does, and resolves with its ID once it is accepted.
+          run: (as: Who, query: string) => new Promise<string>((ok, fail) => { start(as, query, stopping.signal, () => {}, ok).then((r) => { if (r.code === 429) fail(new Error("too many active runs")); }, fail); }),
+          // Restarts only the broker so it learns new services and secrets. Runs reach the broker over their own networks, so it waits until none are active,
+          // and other requests get a 503 while it restarts so no run starts against a missing broker.
+          restartBroker: async (): Promise<string | null> => {
+            if (active) return `${active} ${active === 1 ? 'run is' : 'runs are'} active, so restart the broker when they finish`;
+            ready = false;
+            try { await runner.restartBroker(loadConfig(configFile), join(dir, 'state'), existsSync(join(dir, 'secrets.env')) ? join(dir, 'secrets.env') : null); } finally { ready = true; }
+            return null;
+          },
+        } });
+        return send(r.code, r.body);
+      }
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
       const listed = req.method === 'POST' ? req.url === '/v1/runs' || approve : req.method === 'GET' && (view || req.url === '/v1/runs');
@@ -329,6 +370,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (removed) log(`Removed ${removed} unused ${removed === 1 ? 'image' : 'images'} from the cold store.`);
     } catch (e) { console.error('image cleanup failed:', (e as Error).message); }
     ready = true;
+    // The checks run once the base image exists, so the folder checks can run in a container.
+    void health(configFile, true);
     cleanup();
   } catch (e) {
     clearInterval(daily);

@@ -78,6 +78,12 @@ Runs and their events are deleted after `retentionDays`, which is 90 unless you 
 
 Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick.
 
+### Setup pages
+
+An admin sees a Setup tab in the dashboard, where they can change the config without editing the file. Admin access comes only from the config file. A principal gets it with `"admin": true`, and a provider can name one group with `"admin": "<group>"`, whose members are admins. An agent cannot be an admin. Because the config is the policy, an admin can give themselves any access, so keep the list short.
+
+Each change from the dashboard is checked like the file itself, and a change that would make the config invalid is refused with the reason. The server keeps the previous file as `config.json.bak` and records who changed what, which the Changes page shows. If someone edits the file while a page is open, the page's next change is refused, and it asks you to reload. Admin access and token hashes can only be changed in the file.
+
 ### Exporting traces
 
 To send each run as an OpenTelemetry trace to Jaeger, Phoenix, Langfuse or another OTLP backend, add a `telemetry` block to the config and restart the server.
@@ -120,6 +126,8 @@ The server can start runs by itself. Each schedule in the config names a princip
 ```
 
 A scheduled run goes through the same planner and policy as any other run and shows in the history under its principal. When it needs more access, it waits for approval in the dashboard and does not retry by itself. The server checks the principal on every tick, so removing the principal from the config stops its schedules. A new schedule waits for its next time. A time missed while the server was down or the machine slept runs once when the server catches up, however many times were missed, as long as the gap is under 31 days. A server already at its run limit tries again on the next minute. The cron fields accept `*`, numbers, ranges, lists and steps, and Sunday is 0 or 7. Names such as `MON` are not accepted.
+
+Set `"paused": true` on a schedule to stop it without removing it. A paused schedule does not run, and when it is resumed it waits for its next time instead of catching up on the times it missed. Admins can also manage schedules on the Schedules page in the dashboard's Setup tab. The page shows each schedule's next run time and links to the run it last started. While a cron time is typed, the form shows the next three times it matches. "Run now" starts the schedule's query straight away as its principal and leaves the next run time as it was.
 
 ## Signing in with an identity provider
 
