@@ -35,3 +35,10 @@ export function due(f: Set<number>[], last: number, now: number): boolean {
   for (let m = Math.max(Math.floor(last / MINUTE) + 1, end - MAX_SCAN); m <= end; m++) if (matches(f, new Date(m * MINUTE))) return true;
   return false;
 }
+
+// The next count matching minutes after from. A time that never comes, such as 30 February, ends the scan after a year with fewer times.
+export function next(f: Set<number>[], from: number, count: number): number[] {
+  const out: number[] = [], start = Math.floor(from / MINUTE) + 1;
+  for (let m = start; m <= start + 366 * 24 * 60 && out.length < count; m++) if (matches(f, new Date(m * MINUTE))) out.push(m * MINUTE);
+  return out;
+}

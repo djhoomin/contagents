@@ -581,9 +581,19 @@ test('a schedule starts its run at its time as its principal, once, and stops wi
     await app.tick(monday + 3 * day); // the Monday was missed, so it runs once on catching up
     await app.tick(monday + 3 * day + 60_000);
     assert.deepEqual(runs(), [{ principal: 'me', status: 'ok' }]);
-    config.schedules.weekly.principal = 'gone';
+    const runId = (app.db.prepare("SELECT id FROM runs WHERE query = 'weekly summary'").get() as { id: string }).id;
+    assert.equal((app.db.prepare("SELECT run_id FROM schedules WHERE name = 'weekly'").get() as { run_id: string }).run_id, runId, 'the schedule keeps its last run');
+    config.schedules.weekly.paused = true;
     save();
     await app.tick(monday + 7 * day);
+    assert.equal(runs().length, 1, 'a paused schedule does not run');
+    delete config.schedules.weekly.paused;
+    save();
+    await app.tick(monday + 7 * day + 60_000);
+    assert.equal(runs().length, 1, 'a resumed schedule does not catch up');
+    config.schedules.weekly.principal = 'gone';
+    save();
+    await app.tick(monday + 14 * day);
     assert.equal(runs().length, 1, 'a removed principal stops its schedule');
   } finally { delete config.schedules; save(); }
 });

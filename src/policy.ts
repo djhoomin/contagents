@@ -37,7 +37,8 @@ export type Config = {
   // People who sign in with an OIDC provider get roles from a claim such as groups, so the provider's groups decide their access.
   oidc: Record<string, Oidc>;
   // Runs the server starts by itself. The principal is checked on every tick, so removing it stops its schedules without breaking the config.
-  schedules: Record<string, { principal: string; query: string; cron: string }>;
+  // A paused schedule does not run, and it does not catch up on the times it missed when it is resumed.
+  schedules: Record<string, { principal: string; query: string; cron: string; paused?: boolean }>;
 };
 export type Oidc = {
   issuer: string; clientId: string; audience?: string; token?: 'id' | 'access'; scopes?: string[]; algorithms?: string[]; claim?: string;
@@ -150,8 +151,9 @@ export function loadConfig(file: string): Config {
     }
   }
   for (const [n, s] of Object.entries(c.schedules)) {
-    must(isObject(s) && keysAre(s, ['principal', 'query', 'cron']) && typeof s.principal === 'string' && typeof s.query === 'string' && !!s.query.trim()
+    must(isObject(s) && keysAre(s, ['principal', 'query', 'cron', 'paused']) && typeof s.principal === 'string' && typeof s.query === 'string' && !!s.query.trim()
       && typeof s.cron === 'string' && parseCron(s.cron), `schedule ${n} needs a principal, a query and a five-field cron time`);
+    must(s.paused === undefined || typeof s.paused === 'boolean', `schedule ${n} has a paused flag that is not true or false`);
   }
   for (const [n, o] of Object.entries(c.oidc)) {
     const url = isObject(o) && typeof o.issuer === 'string' ? URL.parse(o.issuer) : null;
