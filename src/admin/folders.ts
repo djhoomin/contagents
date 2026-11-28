@@ -1,7 +1,7 @@
 // Routes for the folders and roles page. Each change sends the version the page read, and loadConfig checks the result before it is written.
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import type { Route } from '../admin.ts';
+import { change, type Route } from '../admin.ts';
 import { ConfigError, TOOLS, folderOf } from '../policy.ts';
 import { under } from '../token.ts';
 
@@ -27,7 +27,7 @@ function checkPath(path: unknown, configFile: string): string {
   return path;
 }
 
-export const route: Route = async (ctx) => {
+export const route: Route = (ctx) => {
   // The roles form offers the built-in tools next to the pinned ones in the config.
   if (ctx.path === '/v1/admin/builtin-tools' && ctx.method === 'GET') return { code: 200, body: { tools: TOOLS } };
   const m = /^\/v1\/admin\/(folders|roles)\/([^/]+)$/.exec(ctx.path);
@@ -35,8 +35,6 @@ export const route: Route = async (ctx) => {
   const [, kind, name] = m, body = ctx.body ?? {};
   if (!NAME.test(name)) return { code: 400, body: { error: `"${name}" is not a valid name` } };
   if (typeof body.version !== 'string') return { code: 400, body: { error: 'send the version the page read' } };
-  // admin.ts loads this file with a top-level await, so a static import of it would wait on itself.
-  const { change } = await import('../admin.ts');
   const r = change(ctx, body.version, (raw) => {
     const list = (raw[kind] ??= {});
     if (ctx.method === 'DELETE') {
