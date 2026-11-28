@@ -39,7 +39,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
   // Each setup page is its own file in web/setup/, so the pages are joined into one script and one stylesheet.
   const setupDir = join(ROOT, 'web', 'setup'), setupFiles = (ext: string) => (existsSync(setupDir) ? readdirSync(setupDir).filter((f) => f.endsWith(ext)).sort() : [])
     .map((f) => readFileSync(join(setupDir, f), 'utf8'));
-  pages.set('/setup.js', { type: 'text/javascript', body: setupFiles('.ts').map((t) => stripTypeScriptTypes(t)).join('\n') });
+  // Strict mode keeps a function declared inside a page's block private to it, where a classic script would make it global.
+  pages.set('/setup.js', { type: 'text/javascript', body: `'use strict';\n${setupFiles('.ts').map((t) => stripTypeScriptTypes(t)).join('\n')}` });
   pages.set('/setup.css', { type: 'text/css', body: setupFiles('.css').join('\n') });
   const telemetry = boot.telemetry && exporter(boot.telemetry, join(dir, 'secrets.env'));
   let active = 0, ready = false;

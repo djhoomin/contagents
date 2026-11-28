@@ -19,7 +19,7 @@ export function setup(extra: object = {}) {
   }, null, 2));
   const db = openDb(join(dir, 'state.db'));
   const call = (method: string, path: string, body?: unknown, hooks: Ctx['hooks'] = {}, who = { name: 'boss' }) =>
-    handleAdmin({ configFile, db, who, method, path, query: new URLSearchParams(path.split('?')[1] ?? ''), body, hooks }) as Promise<{ code: number; body: any }>;
+    handleAdmin({ configFile, db, who, method, path: path.split('?')[0], query: new URLSearchParams(path.split('?')[1] ?? ''), body, hooks }) as Promise<{ code: number; body: any }>;
   return { dir, configFile, db, call, file: () => JSON.parse(readFileSync(configFile, 'utf8')) };
 }
 
