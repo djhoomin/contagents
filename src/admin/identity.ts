@@ -1,5 +1,5 @@
 // Routes for the identity page. A provider is saved only after its discovery document and keys were fetched, so a wrong issuer never reaches the config.
-import type { Route } from '../admin.ts';
+import { change, readRaw, type Route } from '../admin.ts';
 import { fetchJson } from '../oidc.ts';
 
 // The same names GET /v1/login/<name> accepts in server.ts.
@@ -23,7 +23,7 @@ export async function checkIssuer(issuer: unknown): Promise<{ ok: true; keys: nu
 
 export const route: Route = async (ctx) => {
   // admin.ts imports this file during its top-level await, so a static value import from it would never settle.
-  const { change, readRaw } = await import('../admin.ts');
+
   if (ctx.path === '/v1/admin/identity/check' && ctx.method === 'POST') return { code: 200, body: await checkIssuer(ctx.body?.issuer) };
   const name = /^\/v1\/admin\/identity\/([^/]+)$/.exec(ctx.path)?.[1];
   if (name === undefined || !['PUT', 'DELETE'].includes(ctx.method)) return;
