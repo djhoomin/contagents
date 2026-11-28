@@ -496,9 +496,13 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     if (u.pathname === '/.well-known/openid-configuration') return json({ issuer: iss, jwks_uri: `${iss}/jwks`, authorization_endpoint: `${iss}/auth`, token_endpoint: `${iss}/token` });
     if (u.pathname === '/jwks') { jwksHits++; return json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' }] }); }
     if (u.pathname === '/auth') { auth = u; res.writeHead(302, { location: `${u.searchParams.get('redirect_uri')}?code=c1&state=${u.searchParams.get('state')}` }); return res.end(); }
+    if (u.pathname === '/token' && new URLSearchParams(body).get('grant_type') === 'refresh_token') {
+      const ok = new URLSearchParams(body).get('refresh_token') === 'r1';
+      return json(ok ? { id_token: jwt({ groups: ['analysts'], renewed: true }), refresh_token: 'r2' } : { error: 'invalid_grant' });
+    }
     if (u.pathname === '/token') {
       const verified = createHash('sha256').update(new URLSearchParams(body).get('code_verifier') ?? '').digest('base64url') === auth?.searchParams.get('code_challenge');
-      return json(verified ? { id_token: jwt({ groups: ['analysts'], nonce: auth!.searchParams.get('nonce') }) } : { error: 'invalid_grant' });
+      return json(verified ? { id_token: jwt({ groups: ['analysts'], nonce: auth!.searchParams.get('nonce') }), refresh_token: 'r1' } : { error: 'invalid_grant' });
     }
     res.writeHead(404).end();
   });
@@ -526,17 +530,62 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     const ticket = /#signin=(.+)$/.exec(await hop(callback))?.[1];
     assert.ok(ticket, 'the callback hands the page a ticket');
     const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', body: JSON.stringify({ ticket }) });
-    const { token } = await (await redeem()).json() as { token: string };
+    const { token, refresh, provider } = await (await redeem()).json() as { token: string; refresh: string; provider: string };
+    assert.deepEqual([refresh, provider], ['r1', 'kc']);
     assert.equal((await redeem()).status, 404, 'a ticket works once');
+    const renew = (o: object) => fetch('http://127.0.0.1:18787/v1/login/refresh', { method: 'POST', body: JSON.stringify(o) });
+    const renewed = await (await renew({ provider: 'kc', refresh: 'r1' })).json() as { token: string; refresh: string };
+    assert.equal(renewed.refresh, 'r2', 'a rotated refresh token is passed on');
+    assert.equal((await fetch('http://127.0.0.1:18787/v1/runs', { headers: { authorization: `Bearer ${renewed.token}` } })).status, 200);
+    assert.equal((await renew({ provider: 'kc', refresh: 'stolen' })).status, 401);
+    assert.equal((await renew({ provider: 'nope', refresh: 'r1' })).status, 400);
     const list = await (await fetch('http://127.0.0.1:18787/v1/runs', { headers: { authorization: `Bearer ${token}` } })).json() as any;
     assert.ok(list.runs.some((r: any) => r.id === ok.run_id && r.principal === 'kc:alice'), 'the signed-in person sees their own run');
     assert.equal((await fetch('http://127.0.0.1:18787/v1/login/callback?state=forged&code=c1', { redirect: 'manual' })).headers.get('location'), '/#signin-failed');
     assert.equal(jwksHits, 1, 'the keys are fetched once and cached');
 
+    // A person who signs in through the provider can own an agent, and can only approve access they hold.
+    Object.assign(config.roles, { basic: { tools: ['read', 'bash'] } });
+    Object.assign(config.oidc.kc.roles, { visitors: ['basic'] });
+    config.principals.agent.owner = 'kc:alice';
+    save();
+    [plan, plan2, calls, calls2, planners, agents] = [P(), P({ folders: { ro: 'ro' } }), [ask], [], 0, 0];
+    const stopped = (await runTool({ query: 'needs more for alice' })).last.result.structuredContent;
+    assert.equal(stopped.status, 'needs_access', JSON.stringify(stopped));
+    assert.equal((await approve(stopped.run_id)).code, 404, 'the old owner no longer sees it');
+    const short = await approve(stopped.run_id, jwt({ groups: ['visitors'] }));
+    assert.deepEqual([short.code, /do not have yourself/.test(short.error)], [403, true], JSON.stringify(short));
+    [calls2, agents] = [[bash('cat ro/a.txt')], 1];
+    const approved = await approve(stopped.run_id, jwt({ groups: ['analysts'] }));
+    assert.deepEqual([approved.code, approved.answer, approved.approved_by], [200, 'readable', 'kc:alice'], JSON.stringify(approved));
+    calls2 = [];
+
     config.oidc.kc.roles = {};
     save();
     assert.equal((await run(undefined, jwt({ groups: ['analysts'] }))).code, 403, 'removing the mapping denies the next run');
-  } finally { delete config.oidc; save(); idp.closeAllConnections(); idp.close(); }
+  } finally { delete config.oidc; delete config.roles.basic; config.principals.agent.owner = 'me'; save(); idp.closeAllConnections(); idp.close(); }
+});
+
+test('a schedule starts its run at its time as its principal, once, and stops with its principal', async () => {
+  plan = P();
+  calls = [bash('echo hi')];
+  const runs = () => app.db.prepare("SELECT principal, status FROM runs WHERE query = 'weekly summary'").all().map((r) => ({ ...r })) as { principal: string; status: string }[];
+  const t0 = new Date('2026-11-29T12:00:00').getTime(), monday = new Date('2026-11-30T09:00:00').getTime(), day = 86_400_000;
+  try {
+    config.schedules = { weekly: { principal: 'me', query: 'weekly summary', cron: '0 9 * * 1' } };
+    save();
+    await app.tick(t0);
+    assert.equal(runs().length, 0, 'a new schedule waits for its next time');
+    await app.tick(monday - 60_000);
+    assert.equal(runs().length, 0);
+    await app.tick(monday + 3 * day); // the Monday was missed, so it runs once on catching up
+    await app.tick(monday + 3 * day + 60_000);
+    assert.deepEqual(runs(), [{ principal: 'me', status: 'ok' }]);
+    config.schedules.weekly.principal = 'gone';
+    save();
+    await app.tick(monday + 7 * day);
+    assert.equal(runs().length, 1, 'a removed principal stops its schedule');
+  } finally { delete config.schedules; save(); }
 });
 
 async function mcp(method: string, params: any = {}, o: { token?: string; version?: string; headers?: Record<string, string>; raw?: string; signal?: AbortSignal; accept?: string } = {}) {

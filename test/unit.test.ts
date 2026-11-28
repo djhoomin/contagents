@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { allowedService, badModelRequest } from '../broker/check.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { openDb, prune } from '../src/db.ts';
@@ -13,9 +15,10 @@ import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
-import { BadToken, checkJwt, claimValues } from '../src/oidc.ts';
+import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
+import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
+import { due, matches, parseCron } from '../src/schedule.ts';
 
 const grants: Grants = {
   tools: ['read'], packages: ['jq'], folders: { data: 'ro', out: 'rw' },
@@ -202,6 +205,12 @@ test('config loading fails closed', () => {
   const c = load({ roles: { r: {} }, principals: { me: { tokenSha256: hashToken('t'), roles: ['r'] } } });
   assert.equal(authenticate(c, 't'), 'me');
   assert.equal(authenticate(c, 'u'), null);
+  const withOwner = load({ ...people({ owner: 'kc:alice', roles: ['r', 's'] }), oidc: { kc: { issuer: 'https://id.example', clientId: 'cli', roles: {} } } });
+  assert.equal(withOwner.principals.bot.owner, 'kc:alice');
+  assert.throws(() => load(people({ owner: 'kc:alice' })), /owner that is a person/, 'an unknown provider is not an owner');
+  const broken = join(dir, 'broken.json');
+  writeFileSync(broken, '{\n "roles": {}\n "principals": {}\n}');
+  assert.throws(() => loadConfig(broken), (e: Error) => e instanceof ConfigError && e.message.includes(broken) && /line 3/.test(e.message));
   const sso = (o: object) => load({ roles: { r: {}, s: {} }, oidc: { kc: { issuer: 'https://id.example', clientId: 'cli', roles: { analysts: ['r'] }, ...o } } });
   const withSso = sso({});
   assert.deepEqual(rolesOf(withSso, { name: 'kc:1', oidc: { issuer: 'kc', values: ['analysts', 'other'] } }), ['r']);
@@ -335,4 +344,60 @@ test('a subfolder is granted by its folder or a wider subfolder, and never escap
   assert.ok(normalise({ folders: { 'data/Q3 reports/final_v2.1': 'ro' } }));
   assert.equal(additions(plan({ data: 'ro' }), plan({ 'data/x': 'ro' })), null);
   assert.deepEqual(additions(plan({ 'data/x': 'ro' }), plan({ data: 'ro' }))?.folders, { data: 'ro' });
+});
+
+test('rotated keys are fetched once a minute at most and survive a failed fetch', async () => {
+  const pairs = Object.fromEntries(['a', 'b', 'c'].map((k) => [k, generateKeyPairSync('ec', { namedCurve: 'P-256' })]));
+  let served = ['a'], hits = 0, down = false;
+  const idp = createServer((req, res) => {
+    if (req.url === '/.well-known/openid-configuration') return res.end(JSON.stringify({ issuer: iss, jwks_uri: `${iss}/jwks`, authorization_endpoint: `${iss}/a`, token_endpoint: `${iss}/t` }));
+    hits++;
+    if (down) { res.writeHead(500); return res.end('{}'); }
+    res.end(JSON.stringify({ keys: served.map((k) => ({ ...pairs[k].publicKey.export({ format: 'jwk' }), kid: k })) }));
+  });
+  await new Promise<void>((r) => idp.listen(0, '127.0.0.1', r));
+  const iss = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+  const oidc: Record<string, Oidc> = { kc: { issuer: iss, clientId: 'cli', roles: {} } };
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const jwt = (kid: string) => {
+    const data = `${b64({ alg: 'ES256', kid })}.${b64({ iss, aud: 'cli', sub: 'alice', exp: Math.floor(Date.now() / 1000) + 3600 })}`;
+    return `${data}.${signWith('sha256', Buffer.from(data), { key: (pairs[kid] ?? pairs.a).privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+  };
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  try {
+    assert.equal((await verifyJwt(oidc, jwt('a'))).name, 'kc:alice');
+    assert.equal(hits, 1);
+    served = ['a', 'b'];
+    await assert.rejects(verifyJwt(oidc, jwt('b')), BadToken, 'a new key within the minute waits');
+    assert.equal(hits, 1);
+    mock.timers.tick(61_000);
+    await verifyJwt(oidc, jwt('b'));
+    assert.equal(hits, 2, 'an unknown key ID refetches once the minute has passed');
+    mock.timers.tick(61_000);
+    const forged = await Promise.allSettled(Array.from({ length: 20 }, (_, i) => verifyJwt(oidc, jwt(`x${i}`))));
+    assert.ok(forged.every((r) => r.status === 'rejected'));
+    assert.equal(hits, 3, 'twenty unknown key IDs at once cause one fetch');
+    down = true;
+    served = ['c'];
+    mock.timers.tick(61_000);
+    await assert.rejects(verifyJwt(oidc, jwt('c')), BadToken);
+    assert.equal(hits, 4);
+    await verifyJwt(oidc, jwt('b'));
+    assert.equal(hits, 4, 'a failed fetch keeps the last good keys');
+  } finally { mock.timers.reset(); idp.closeAllConnections(); idp.close(); }
+});
+
+test('cron times match the right minutes and a missed time counts once', () => {
+  for (const bad of ['* * * *', '60 * * * *', '* * 0 * *', '5-1 * * * *', '*/0 * * * *', 'MON * * * *', '* * * * 8']) assert.equal(parseCron(bad), null, bad);
+  const at = (s: string) => new Date(s);
+  const monday9 = parseCron('0 9 * * 1')!;
+  assert.ok(matches(monday9, at('2026-11-30T09:00:00')));
+  assert.ok(!matches(monday9, at('2026-11-30T09:01:00')) && !matches(monday9, at('2026-12-01T09:00:00')));
+  assert.ok(matches(parseCron('0 0 * * 7')!, at('2026-11-29T00:00:00')), '7 is Sunday');
+  const either = parseCron('0 0 1 * 1')!; // both day fields restricted, so either day matches
+  assert.ok(matches(either, at('2026-12-01T00:00:00')) && matches(either, at('2026-11-30T00:00:00')) && !matches(either, at('2026-12-02T00:00:00')));
+  assert.ok(matches(parseCron('*/15 8-17 * * 1-5')!, at('2026-11-30T17:45:00')));
+  const sunday = at('2026-11-29T12:00:00').getTime(), thursday = at('2026-12-03T12:00:00').getTime();
+  assert.ok(due(monday9, sunday, thursday), 'a Monday missed while the server was down is due');
+  assert.ok(!due(monday9, at('2026-11-30T09:00:00').getTime(), thursday), 'a time already started is not due again');
 });

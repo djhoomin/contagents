@@ -7,11 +7,12 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
-import { BadToken, claimedIssuer, loginFinish, loginStart, redeem, verifyJwt } from './oidc.ts';
+import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
+import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 type Approval = { from: string; plan: Plan; by: string };
@@ -43,6 +44,26 @@ export async function startServer(configFile: string, log: (line: string) => voi
     } catch (e) { console.error('history cleanup failed:', (e as Error).message); }
   };
   const daily = setInterval(cleanup, 86_400_000);
+
+  // Starts each schedule that came due since its last start. A new schedule waits for its next time, and a time missed while the
+  // server was down or the machine slept runs once when the server catches up. A busy server tries again on the next tick.
+  const stopping = new AbortController();
+  function tick(now = Date.now()) {
+    const config = loadConfig(configFile), started: Promise<unknown>[] = [];
+    // A schedule that is removed and added again later starts fresh instead of catching up.
+    db.prepare('DELETE FROM schedules WHERE name NOT IN (SELECT value FROM json_each(?))').run(JSON.stringify(Object.keys(config.schedules)));
+    for (const [name, s] of Object.entries(config.schedules)) {
+      const last = (db.prepare('SELECT last FROM schedules WHERE name = ?').get(name) as { last: number } | undefined)?.last;
+      if (last === undefined) { db.prepare('INSERT INTO schedules (name, last) VALUES (?, ?)').run(name, now); continue; }
+      if (!due(parseCron(s.cron)!, last, now) || active >= boot.maxRuns) continue;
+      db.prepare('UPDATE schedules SET last = ? WHERE name = ?').run(now, name);
+      if (!Object.hasOwn(config.principals, s.principal)) { console.error(`schedule ${name} skipped: principal ${s.principal} is not in the config`); continue; }
+      started.push(start({ name: s.principal }, s.query, stopping.signal, () => {}, (id) => log(`Started run ${id} for schedule ${name}.`))
+        .catch((e) => console.error(`schedule ${name} failed:`, e)));
+    }
+    return Promise.all(started);
+  }
+  const minutely = setInterval(() => { if (ready) try { void tick(); } catch (e) { console.error('schedules failed:', (e as Error).message); } }, 60_000);
 
   async function handle(id: string, who: Who, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string) {
     const principal = who.name;
@@ -204,13 +225,22 @@ export async function startServer(configFile: string, log: (line: string) => voi
         res.writeHead(302, { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }
-      if (req.method === 'POST' && url.pathname === '/v1/login/redeem') {
-        let body: any;
-        let text = '';
-        for await (const c of req) if ((text += c).length > 1000) return send(413, { error: 'body is over 1 KB' });
+      if (req.method === 'POST' && (url.pathname === '/v1/login/redeem' || url.pathname === '/v1/login/refresh')) {
+        let body: any, text = '';
+        for await (const c of req) if ((text += c).length > 8192) return send(413, { error: 'body is over 8 KB' });
         try { body = JSON.parse(text); } catch { /* handled below */ }
-        const token = typeof body?.ticket === 'string' ? redeem(body.ticket) : null;
-        return token ? send(200, { token }) : send(404, { error: 'the sign-in ticket is unknown or expired' });
+        if (url.pathname === '/v1/login/redeem') {
+          const signedIn = typeof body?.ticket === 'string' ? redeem(body.ticket) : null;
+          return signedIn ? send(200, signedIn) : send(404, { error: 'the sign-in ticket is unknown or expired' });
+        }
+        // The page cannot reach the provider under its content security policy, so the server refreshes for it. The refresh token is the credential.
+        const oidc = loadConfig(configFile).oidc, o = typeof body?.provider === 'string' && Object.hasOwn(oidc, body.provider) ? oidc[body.provider] : null;
+        if (!o || typeof body.refresh !== 'string') return send(400, { error: 'send {"provider": "...", "refresh": "..."}' });
+        try {
+          const t = await refresh((await discover(o.issuer)).token_endpoint, o.clientId, o.token ?? 'id', body.refresh);
+          await verifyJwt(oidc, t.token);
+          return send(200, t);
+        } catch (e) { if (!(e instanceof BadToken)) throw e; return send(401, { error: `the refresh was refused because ${e.message}` }); }
       }
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
@@ -248,6 +278,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
         const proposed = row && JSON.parse(row.detail ?? '{}').proposed;
         if (!proposed) return send(404, { error: 'this run has no access waiting for approval' });
         if (Date.now() - row.at - row.ms > APPROVAL_MS) return send(410, { error: 'the approval expired, so run the query again' });
+        // A person can only pass on access they hold, which matters for an owner whose roles come from their groups.
+        try { authorize(proposed, grantsFor(loadConfig(configFile), who)); } catch (e) { if (e instanceof Denied) return send(403, { error: `you cannot approve access you do not have yourself: ${e.message}` }); throw e; }
         // An approval works once, even when two arrive together.
         if (!db.prepare("UPDATE runs SET status = 'approved' WHERE id = ? AND status = 'needs_access'").run(approve).changes) return send(409, { error: 'this access was already approved' });
         [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? undefined, row.principal === principal ? who : { name: row.principal }];
@@ -272,8 +304,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
       }, approved, session);
       if (streaming && res.headersSent) { line({ type: 'result', code: r.code, ...r.body }); res.end(); } else send(r.code, r.body);
     } catch (e) {
-      console.error(e);
-      if (res.headersSent) res.destroy(); else send(500, { error: 'internal error' });
+      // The message names the file and line for the server log, but it can quote the config, so the caller only learns where to look.
+      console.error(e instanceof ConfigError ? e.message : e);
+      if (res.headersSent) res.destroy(); else send(500, { error: e instanceof ConfigError ? 'the server config has an error, so run "contagents doctor" on the server' : 'internal error' });
     }
   }
 
@@ -299,15 +332,18 @@ export async function startServer(configFile: string, log: (line: string) => voi
     cleanup();
   } catch (e) {
     clearInterval(daily);
+    clearInterval(minutely);
     server.closeAllConnections();
     server.close();
     db.close();
     throw e;
   }
   return {
-    port: boot.port, db, images, runner,
+    port: boot.port, db, images, runner, tick,
     async stop() {
       clearInterval(daily);
+      clearInterval(minutely);
+      stopping.abort();
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
       while (active) await new Promise((r) => setTimeout(r, 100));

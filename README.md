@@ -105,9 +105,21 @@ Run `contagents token` to make the agent's token and hash, add the principal, an
 claude mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "Authorization: Bearer <agent token>"
 ```
 
-The server offers three tools. `run` takes a query and an optional `continue`, and reports progress while it works. `get_run` and `list_runs` read the agent's own runs. There is no tool for approving access. When a run needs more, the agent gets the exact access and a link to that run in the dashboard, and only the owner can approve it there. The approved run still runs as the agent, with the agent's grants, and records who approved it. The owner sees the agent's runs in the dashboard and through the API, and the agent sees only its own.
+The server offers three tools. `run` takes a query and an optional `continue`, and reports progress while it works. `get_run` and `list_runs` read the agent's own runs. There is no tool for approving access. When a run needs more, the agent gets the exact access and a link to that run in the dashboard, and only the owner can approve it there. An owner who signs in through a provider is named `<provider>:<sub>`, which `contagents login` prints. Their roles come from their groups, so the server checks the agent's roles against them only when they approve, and refuses an approval for access they do not hold themselves. The approved run still runs as the agent, with the agent's grants, and records who approved it. The owner sees the agent's runs in the dashboard and through the API, and the agent sees only its own.
 
 The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. Claude Desktop and claude.ai connect from outside this machine, so they need the server behind TLS, which comes with sign-in through an identity provider. The design is in [docs/design/mcp.md](docs/design/mcp.md).
+
+## Scheduled runs
+
+The server can start runs by itself. Each schedule in the config names a principal, a query and a time in five-field cron form, read in the server's local time.
+
+```json
+"schedules": {
+  "weekly-tickets": { "principal": "dj", "query": "Summarise last week's tickets in tickets/", "cron": "0 9 * * 1" }
+}
+```
+
+A scheduled run goes through the same planner and policy as any other run and shows in the history under its principal. When it needs more access, it waits for approval in the dashboard and does not retry by itself. The server checks the principal on every tick, so removing the principal from the config stops its schedules. A new schedule waits for its next time. A time missed while the server was down or the machine slept runs once when the server catches up, however many times were missed, as long as the gap is under 31 days. A server already at its run limit tries again on the next minute. The cron fields accept `*`, numbers, ranges, lists and steps, and Sunday is 0 or 7. Names such as `MON` are not accepted.
 
 ## Signing in with an identity provider
 
@@ -119,9 +131,9 @@ People can sign in with an OIDC provider instead of a static token, and their gr
 }
 ```
 
-Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8787/v1/login/callback` as a redirect. A caller signed in this way is named `<provider>:<subject>` in the history.
+Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8787/v1/login/callback` as a redirect. The page renews its token a minute before it expires through `POST /v1/login/refresh`, because its content security policy keeps it from calling the provider itself. A caller signed in this way is named `<provider>:<subject>` in the history.
 
-The server checks the signature against the provider's published keys, along with the issuer, the audience (`audience`, or `clientId` when it is not set) and the expiry. It accepts RS256 and ES256 by default, and `algorithms` can add EdDSA. Roles follow the config on every run, so removing a mapping denies the next run. Set `"token": "access"` for providers that issue JWT access tokens for an API, and `"claim": "email"` for providers without groups, such as Google, where only verified addresses count. Issuers must use https, except on a loopback host. Static tokens keep working for scripts and agents.
+The server checks the signature against the provider's published keys, which it fetches again when a token names an unknown key, at most once a minute, and keeps the last good keys if a fetch fails. It also checks the issuer, the audience (`audience`, or `clientId` when it is not set) and the expiry. It accepts RS256 and ES256 by default, and `algorithms` can add EdDSA. Roles follow the config on every run, so removing a mapping denies the next run. Set `"token": "access"` for providers that issue JWT access tokens for an API, and `"claim": "email"` for providers without groups, such as Google, where only verified addresses count. Issuers must use https, except on a loopback host. Static tokens keep working for scripts and agents.
 
 `scripts/keycloak.sh` starts a local Keycloak with a test realm for trying this, with the user `alice` in the `analysts` group.
 

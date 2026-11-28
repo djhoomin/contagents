@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { apiUrl, home } from './home.ts';
-import { discover, fetchJson } from './oidc.ts';
+import { discover, fetchJson, refresh } from './oidc.ts';
 
 type Saved = { provider: string; clientId: string; tokenEndpoint: string; kind: 'id' | 'access'; token: string; refresh?: string; expires: number };
 const file = () => join(home(), 'login.json');
@@ -34,7 +34,8 @@ export async function login(name?: string): Promise<boolean> {
     const token = p.token === 'id' ? t.id_token : t.access_token;
     if (typeof token !== 'string') { console.error(`${pick} sent no ${p.token} token.`); return false; }
     save({ provider: pick, clientId: p.clientId, tokenEndpoint: meta.token_endpoint, kind: p.token, token, refresh: t.refresh_token, expires: expiry(token) });
-    console.log(`Signed in with ${pick}.`);
+    const sub = (() => { try { return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub; } catch { return undefined; } })();
+    console.log(`Signed in with ${pick}${sub ? ` as ${pick}:${sub}, which is the name to use as an agent's owner` : ''}.`);
     return true;
   }
   console.error('The code expired before it was confirmed. Run "contagents login" again.');
@@ -53,10 +54,8 @@ export async function savedToken(): Promise<string | null> {
   const s: Saved = JSON.parse(readFileSync(file(), 'utf8'));
   if (s.expires - Date.now() > 60_000 || !s.refresh) return s.token;
   try {
-    const t = await fetchJson(s.tokenEndpoint, form({ grant_type: 'refresh_token', refresh_token: s.refresh, client_id: s.clientId }));
-    const token = s.kind === 'id' ? t.id_token : t.access_token;
-    if (typeof token !== 'string') return s.token;
-    save({ ...s, token, refresh: t.refresh_token ?? s.refresh, expires: expiry(token) });
-    return token;
+    const t = await refresh(s.tokenEndpoint, s.clientId, s.kind, s.refresh);
+    save({ ...s, token: t.token, refresh: t.refresh, expires: expiry(t.token) });
+    return t.token;
   } catch { return s.token; }
 }
