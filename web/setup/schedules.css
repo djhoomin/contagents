@@ -1,0 +1,4 @@
+table.schedules tbody tr { cursor: default; }
+table.schedules td.actions { white-space: nowrap; }
+table.schedules td.actions button { margin: 0 4px 0 0; padding: 2px 8px; }
+.cron-next { margin: 4px 0; padding-left: 18px; }

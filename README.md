@@ -127,6 +127,8 @@ The server can start runs by itself. Each schedule in the config names a princip
 
 A scheduled run goes through the same planner and policy as any other run and shows in the history under its principal. When it needs more access, it waits for approval in the dashboard and does not retry by itself. The server checks the principal on every tick, so removing the principal from the config stops its schedules. A new schedule waits for its next time. A time missed while the server was down or the machine slept runs once when the server catches up, however many times were missed, as long as the gap is under 31 days. A server already at its run limit tries again on the next minute. The cron fields accept `*`, numbers, ranges, lists and steps, and Sunday is 0 or 7. Names such as `MON` are not accepted.
 
+Set `"paused": true` on a schedule to stop it without removing it. A paused schedule does not run, and when it is resumed it waits for its next time instead of catching up on the times it missed. Admins can also manage schedules on the Schedules page in the dashboard's Setup tab. The page shows each schedule's next run time and links to the run it last started. While a cron time is typed, the form shows the next three times it matches. "Run now" starts the schedule's query straight away as its principal and leaves the next run time as it was.
+
 ## Signing in with an identity provider
 
 People can sign in with an OIDC provider instead of a static token, and their groups in that provider decide their roles. Each provider goes under `oidc`, and `roles` maps a value of the token's `groups` claim to Contagents roles.

@@ -62,10 +62,15 @@ export async function startServer(configFile: string, log: (line: string) => voi
     for (const [name, s] of Object.entries(config.schedules)) {
       const last = (db.prepare('SELECT last FROM schedules WHERE name = ?').get(name) as { last: number } | undefined)?.last;
       if (last === undefined) { db.prepare('INSERT INTO schedules (name, last) VALUES (?, ?)').run(name, now); continue; }
+      // A paused schedule keeps its last start moving, so the times it missed are not run when it is resumed.
+      if (s.paused) { db.prepare('UPDATE schedules SET last = ? WHERE name = ?').run(now, name); continue; }
       if (!due(parseCron(s.cron)!, last, now) || active >= boot.maxRuns) continue;
       db.prepare('UPDATE schedules SET last = ? WHERE name = ?').run(now, name);
       if (!Object.hasOwn(config.principals, s.principal)) { console.error(`schedule ${name} skipped: principal ${s.principal} is not in the config`); continue; }
-      started.push(start({ name: s.principal }, s.query, stopping.signal, () => {}, (id) => log(`Started run ${id} for schedule ${name}.`))
+      started.push(start({ name: s.principal }, s.query, stopping.signal, () => {}, (id) => {
+        db.prepare('UPDATE schedules SET run_id = ? WHERE name = ?').run(id, name);
+        log(`Started run ${id} for schedule ${name}.`);
+      })
         .catch((e) => console.error(`schedule ${name} failed:`, e)));
     }
     return Promise.all(started);
