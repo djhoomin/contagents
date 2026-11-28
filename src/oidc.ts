@@ -107,7 +107,7 @@ export async function verifyJwt(oidc: Record<string, Oidc>, jwt: string): Promis
 // Browser sign-in for the dashboard, with the authorization code flow and PKCE. The token never appears in a URL: the callback gives the page
 // a one-time ticket, which it trades for the token.
 const pending = new Map<string, { name: string; verifier: string; nonce: string; at: number }>();
-const tickets = new Map<string, { token: string; at: number }>();
+const tickets = new Map<string, { token: string; refresh?: string; provider: string; at: number }>();
 const fresh = (m: Map<string, { at: number }>, ms: number) => { for (const [k, v] of m) if (Date.now() - v.at > ms) m.delete(k); };
 
 export async function loginStart(name: string, o: Oidc, redirect: string): Promise<string> {
@@ -129,18 +129,29 @@ export async function loginFinish(oidc: Record<string, Oidc>, state: string, cod
   const o = oidc[p!.name], meta = await discover(o.issuer);
   const t = await fetchJson(meta.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: o.clientId, code_verifier: p!.verifier }) });
-  const token = (o.token ?? 'id') === 'id' ? t.id_token : t.access_token;
-  if (typeof token !== 'string') bad(`the provider sent no ${o.token ?? 'id'} token${t.error ? `, because ${t.error}` : ''}`);
+  const token = pick(t, o.token ?? 'id');
   if (typeof t.id_token === 'string' && part(t.id_token.split('.')[1] ?? '').nonce !== p!.nonce) bad('the sign-in nonce does not match');
   await verifyJwt(oidc, token);
   fresh(tickets, MINUTE);
   const ticket = randomBytes(24).toString('base64url');
-  tickets.set(ticket, { token, at: Date.now() });
+  tickets.set(ticket, { token, refresh: typeof t.refresh_token === 'string' ? t.refresh_token : undefined, provider: p!.name, at: Date.now() });
   return ticket;
 }
 
-export function redeem(ticket: string): string | null {
+export function redeem(ticket: string): { token: string; refresh?: string; provider: string } | null {
   const t = tickets.get(ticket);
   tickets.delete(ticket);
-  return t && Date.now() - t.at <= MINUTE ? t.token : null;
+  return t && Date.now() - t.at <= MINUTE ? { token: t.token, refresh: t.refresh, provider: t.provider } : null;
+}
+
+const pick = (t: any, kind: 'id' | 'access'): string => {
+  const token = kind === 'id' ? t.id_token : t.access_token;
+  return typeof token === 'string' ? token : bad(`the provider sent no ${kind} token${t.error ? `, because ${t.error}` : ''}`);
+};
+
+// Trades a refresh token for a new token. The CLI and the dashboard both use it. A provider may rotate the refresh token, so the new one is returned too.
+export async function refresh(tokenEndpoint: string, clientId: string, kind: 'id' | 'access', refreshToken: string): Promise<{ token: string; refresh: string }> {
+  const t = await fetchJson(tokenEndpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId }) });
+  return { token: pick(t, kind), refresh: typeof t.refresh_token === 'string' ? t.refresh_token : refreshToken };
 }

@@ -6,10 +6,10 @@ type Result = { error?: string; answer?: string; proposed?: Plan; adds?: Plan; f
 type View = { id: string; principal?: string; query: string; status: string; at: number; ms?: number; finished?: number; plan?: Plan; cache?: string; events: RunEvent[]; answer?: string; result?: Result | null };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const KEY = 'contagents-token', AFTER = 'contagents-after';
+const KEY = 'contagents-token', AFTER = 'contagents-after', RENEW = 'contagents-renew';
 let token = '';
 try { token = sessionStorage.getItem(KEY) || ''; } catch { /* storage can be blocked */ }
-let selected = '', poll = 0, live = false, followUp: { id: string; query: string } | null = null;
+let renewTimer = 0, selected = '', poll = 0, live = false, followUp: { id: string; query: string } | null = null;
 
 function el(tag: string, props: Record<string, any> = {}, ...kids: unknown[]): HTMLElement {
   const e = document.createElement(tag);
@@ -170,7 +170,8 @@ function setFollowUp(view: View | null): void {
 
 function signOut(message = ''): void {
   token = '';
-  try { sessionStorage.removeItem(KEY); } catch { /* nothing kept */ }
+  clearTimeout(renewTimer);
+  try { sessionStorage.removeItem(KEY); sessionStorage.removeItem(RENEW); } catch { /* nothing kept */ }
   clearInterval(poll);
   $('app').hidden = true;
   $('signout').hidden = true;
@@ -210,18 +211,36 @@ async function redeemTicket(): Promise<boolean> {
   try { after = sessionStorage.getItem(AFTER) || ''; sessionStorage.removeItem(AFTER); } catch { /* no linked run */ }
   history.replaceState(null, '', location.pathname + after);
   const r = ticket ? await fetch('/v1/login/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) }).catch(() => null) : null;
-  const j: { token?: string } = r?.ok ? await r.json().catch(() => ({})) : {};
+  const j: { token?: string; refresh?: string; provider?: string } = r?.ok ? await r.json().catch(() => ({})) : {};
   if (typeof j.token !== 'string') { signOut('The sign-in was refused or expired. Try again.'); return true; }
-  token = j.token;
-  try { sessionStorage.setItem(KEY, token); } catch { /* the token lasts until reload */ }
+  keep(j.token, j.refresh && j.provider ? { provider: j.provider, refresh: j.refresh } : null);
   signIn();
   return true;
 }
 
+// A provider's token expires, often within an hour, so the page renews it a minute before. If renewal fails, the next 401 signs the person out.
+function keep(t: string, renew: { provider: string; refresh: string } | null): void {
+  token = t;
+  try { sessionStorage.setItem(KEY, t); if (renew) sessionStorage.setItem(RENEW, JSON.stringify(renew)); } catch { /* the token lasts until reload */ }
+  schedule();
+}
+function schedule(): void {
+  clearTimeout(renewTimer);
+  let renew: { provider: string; refresh: string } | null = null, exp = 0;
+  try { renew = JSON.parse(sessionStorage.getItem(RENEW) || 'null'); } catch { /* no renewal */ }
+  try { exp = Number(JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp) * 1000; } catch { /* a static token does not expire */ }
+  if (!renew || !exp) return;
+  renewTimer = setTimeout(async () => {
+    const r = await fetch('/v1/login/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(renew) }).catch(() => null);
+    const j: { token?: string; refresh?: string } = r?.ok ? await r.json().catch(() => ({})) : {};
+    if (typeof j.token === 'string') keep(j.token, { provider: renew!.provider, refresh: j.refresh ?? renew!.refresh });
+  }, Math.max(0, exp - Date.now() - 60_000));
+}
+
 $('signin').addEventListener('submit', (e) => {
   e.preventDefault();
-  token = $<HTMLInputElement>('token').value.trim();
-  try { sessionStorage.setItem(KEY, token); } catch { /* the token lasts until reload */ }
+  try { sessionStorage.removeItem(RENEW); } catch { /* nothing kept */ }
+  keep($<HTMLInputElement>('token').value.trim(), null);
   $<HTMLInputElement>('token').value = '';
   signIn();
 });
@@ -237,4 +256,4 @@ $('ask').addEventListener('submit', (e) => {
 });
 setInterval(() => { if (token && !document.hidden) loadRuns().catch(() => {}); }, 10_000);
 void listProviders();
-void redeemTicket().then((done) => { if (!done) { if (token) signIn(); else signOut(); } });
+void redeemTicket().then((done) => { if (!done) { if (token) { schedule(); signIn(); } else signOut(); } });

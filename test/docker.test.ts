@@ -496,9 +496,13 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     if (u.pathname === '/.well-known/openid-configuration') return json({ issuer: iss, jwks_uri: `${iss}/jwks`, authorization_endpoint: `${iss}/auth`, token_endpoint: `${iss}/token` });
     if (u.pathname === '/jwks') { jwksHits++; return json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' }] }); }
     if (u.pathname === '/auth') { auth = u; res.writeHead(302, { location: `${u.searchParams.get('redirect_uri')}?code=c1&state=${u.searchParams.get('state')}` }); return res.end(); }
+    if (u.pathname === '/token' && new URLSearchParams(body).get('grant_type') === 'refresh_token') {
+      const ok = new URLSearchParams(body).get('refresh_token') === 'r1';
+      return json(ok ? { id_token: jwt({ groups: ['analysts'], renewed: true }), refresh_token: 'r2' } : { error: 'invalid_grant' });
+    }
     if (u.pathname === '/token') {
       const verified = createHash('sha256').update(new URLSearchParams(body).get('code_verifier') ?? '').digest('base64url') === auth?.searchParams.get('code_challenge');
-      return json(verified ? { id_token: jwt({ groups: ['analysts'], nonce: auth!.searchParams.get('nonce') }) } : { error: 'invalid_grant' });
+      return json(verified ? { id_token: jwt({ groups: ['analysts'], nonce: auth!.searchParams.get('nonce') }), refresh_token: 'r1' } : { error: 'invalid_grant' });
     }
     res.writeHead(404).end();
   });
@@ -526,8 +530,15 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     const ticket = /#signin=(.+)$/.exec(await hop(callback))?.[1];
     assert.ok(ticket, 'the callback hands the page a ticket');
     const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', body: JSON.stringify({ ticket }) });
-    const { token } = await (await redeem()).json() as { token: string };
+    const { token, refresh, provider } = await (await redeem()).json() as { token: string; refresh: string; provider: string };
+    assert.deepEqual([refresh, provider], ['r1', 'kc']);
     assert.equal((await redeem()).status, 404, 'a ticket works once');
+    const renew = (o: object) => fetch('http://127.0.0.1:18787/v1/login/refresh', { method: 'POST', body: JSON.stringify(o) });
+    const renewed = await (await renew({ provider: 'kc', refresh: 'r1' })).json() as { token: string; refresh: string };
+    assert.equal(renewed.refresh, 'r2', 'a rotated refresh token is passed on');
+    assert.equal((await fetch('http://127.0.0.1:18787/v1/runs', { headers: { authorization: `Bearer ${renewed.token}` } })).status, 200);
+    assert.equal((await renew({ provider: 'kc', refresh: 'stolen' })).status, 401);
+    assert.equal((await renew({ provider: 'nope', refresh: 'r1' })).status, 400);
     const list = await (await fetch('http://127.0.0.1:18787/v1/runs', { headers: { authorization: `Bearer ${token}` } })).json() as any;
     assert.ok(list.runs.some((r: any) => r.id === ok.run_id && r.principal === 'kc:alice'), 'the signed-in person sees their own run');
     assert.equal((await fetch('http://127.0.0.1:18787/v1/login/callback?state=forged&code=c1', { redirect: 'manual' })).headers.get('location'), '/#signin-failed');

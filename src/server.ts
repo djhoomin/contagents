@@ -8,7 +8,7 @@ import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
 import { Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
-import { BadToken, claimedIssuer, loginFinish, loginStart, redeem, verifyJwt } from './oidc.ts';
+import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
 import { mcp } from './mcp.ts';
@@ -204,13 +204,22 @@ export async function startServer(configFile: string, log: (line: string) => voi
         res.writeHead(302, { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }
-      if (req.method === 'POST' && url.pathname === '/v1/login/redeem') {
-        let body: any;
-        let text = '';
-        for await (const c of req) if ((text += c).length > 1000) return send(413, { error: 'body is over 1 KB' });
+      if (req.method === 'POST' && (url.pathname === '/v1/login/redeem' || url.pathname === '/v1/login/refresh')) {
+        let body: any, text = '';
+        for await (const c of req) if ((text += c).length > 8192) return send(413, { error: 'body is over 8 KB' });
         try { body = JSON.parse(text); } catch { /* handled below */ }
-        const token = typeof body?.ticket === 'string' ? redeem(body.ticket) : null;
-        return token ? send(200, { token }) : send(404, { error: 'the sign-in ticket is unknown or expired' });
+        if (url.pathname === '/v1/login/redeem') {
+          const signedIn = typeof body?.ticket === 'string' ? redeem(body.ticket) : null;
+          return signedIn ? send(200, signedIn) : send(404, { error: 'the sign-in ticket is unknown or expired' });
+        }
+        // The page cannot reach the provider under its content security policy, so the server refreshes for it. The refresh token is the credential.
+        const oidc = loadConfig(configFile).oidc, o = typeof body?.provider === 'string' && Object.hasOwn(oidc, body.provider) ? oidc[body.provider] : null;
+        if (!o || typeof body.refresh !== 'string') return send(400, { error: 'send {"provider": "...", "refresh": "..."}' });
+        try {
+          const t = await refresh((await discover(o.issuer)).token_endpoint, o.clientId, o.token ?? 'id', body.refresh);
+          await verifyJwt(oidc, t.token);
+          return send(200, t);
+        } catch (e) { if (!(e instanceof BadToken)) throw e; return send(401, { error: `the refresh was refused because ${e.message}` }); }
       }
       const view = /^\/v1\/runs\/([0-9a-f]{16})$/.exec(req.url ?? '')?.[1];
       const approve = /^\/v1\/runs\/([0-9a-f]{16})\/approve$/.exec(req.url ?? '')?.[1];
