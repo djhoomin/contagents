@@ -32,8 +32,20 @@ export class Runner {
     this.rootless = security.includes('name=rootless');
     this.selinux = security.includes('name=selinux');
     await this.sweep();
-    const c = this.config;
     await this.startRegistry();
+    await this.startBroker(stateDir, secretsFile);
+  }
+
+  // Starts the broker again with a newer config so it learns new services and secrets. Only call it with no runs active,
+  // because runs reach the broker over their own networks. The instance and registry port are kept, since containers are named after them.
+  async restartBroker(config: Config, stateDir: string, secretsFile: string | null) {
+    this.config = { ...config, instance: this.config.instance, registryPort: this.config.registryPort };
+    await quiet(['rm', '-f', this.broker]);
+    await this.startBroker(stateDir, secretsFile);
+  }
+
+  private async startBroker(stateDir: string, secretsFile: string | null) {
+    const c = this.config;
     // The broker gets only what it needs. Principals and token hashes stay on the host, and only the secrets that providers and services name reach it.
     // Values travel in the docker process environment, so they never appear in a command line.
     const all = secretsFile ? readSecrets(secretsFile) : {};
