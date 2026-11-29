@@ -1,4 +1,5 @@
 import { request } from 'node:http';
+import { request as secure } from 'node:https';
 import { createInterface } from 'node:readline/promises';
 import { apiUrl, readToken } from './home.ts';
 import { savedToken } from './login.ts';
@@ -16,7 +17,7 @@ async function call(method: string, path: string, body?: object): Promise<{ code
   const token = process.env.CONTAGENTS_TOKEN ?? (await savedToken()) ?? readToken();
   return new Promise((ok, bad) => {
     const url = apiUrl();
-    const req = request(url + path, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
+    const req = (url.startsWith('https:') ? secure : request)(url + path, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
       (res) => ok({ code: res.statusCode!, res }));
     req.on('error', (e: NodeJS.ErrnoException) => bad(e.code === 'ECONNREFUSED' ? new Error(`Nothing is listening at ${url}. Start it with "contagents service install" or "contagents serve".`) : e));
     req.end(body && JSON.stringify(body));

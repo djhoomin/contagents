@@ -56,6 +56,9 @@ export async function setup(): Promise<boolean> {
     if (/"runsc"/.test(await docker(['info', '-f', '{{json .Runtimes}}']).catch(() => ''))) c.runtime = 'runsc';
     else console.log('Docker has no gVisor runtime, so agents share its kernel. The README explains how to add it.');
     c.principals.me.roles = ['analyst']; // the GitHub role in the example needs editing first
+    c.principals.me.admin = true; // the person who installs it runs the setup pages, so nobody needs to edit the file
+    const pub = await ask('Which https address will teammates use? Leave it empty if only this machine uses Contagents.');
+    if (pub) c.publicUrl = pub;
     writeFileSync(`${configPath()}.new`, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
     loadConfig(`${configPath()}.new`); // a bad answer stops here, before anything is kept
     renameSync(`${configPath()}.new`, configPath());
@@ -93,6 +96,6 @@ export async function setup(): Promise<boolean> {
 
   console.log('\nChecking the setup.');
   const ok = report(await checkConfig());
-  console.log(ok ? '\nReady. Run "contagents service install" to start the server, then "contagents run \\"your question\\"".' : '\nFix the items above, then run "contagents doctor".');
+  console.log(ok ? `\nReady. Run "contagents service install" to start the server, then "contagents run \\"your question\\"". The dashboard is at ${c.publicUrl ?? `http://127.0.0.1:${c.port}`}, and the token in ${tokenFile} signs you in.${c.publicUrl ? ' Put a TLS proxy in front first, as the README describes.' : ''}` : '\nFix the items above, then run "contagents doctor".');
   return ok;
 }

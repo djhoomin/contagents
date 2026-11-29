@@ -24,6 +24,9 @@ export async function checkDocker(): Promise<Check[]> {
   }
   if (!info.ServerVersion) return [...out, { ok: false, what: 'Docker is reachable', fix: linux ? 'Run "sudo systemctl start docker", and check that you may use Docker.' : 'Start Docker Desktop, or run "colima start".' }];
   out.push({ ok: parseInt(info.ServerVersion) >= 28, what: `Docker ${info.ServerVersion}`, fix: 'Update Docker to 28 or newer, which isolated networks need.' });
+  // Package images are built with BuildKit options that the legacy builder refuses.
+  const buildx = await docker(['buildx', 'version'], { timeout: 20_000 }).then(() => true, () => false);
+  out.push({ ok: buildx, what: 'Docker has buildx', fix: linux ? 'Install the buildx plugin, with "sudo apt install docker-buildx" on Ubuntu or Debian.' : 'Run "brew install docker-buildx" and follow its note about ~/.docker/cli-plugins.' });
   const security = (info.SecurityOptions ?? []).join(' ');
   return out;
 }
@@ -45,7 +48,7 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
     fix: 'Run "scripts/bump-base.sh" to pick up operating system patches, then restart the server.' });
   if (c.publicUrl) {
     const r = await fetch(c.publicUrl, { signal: AbortSignal.timeout(5000) }).catch(() => null);
-    out.push({ ok: !!r?.ok, what: `the dashboard answers at ${c.publicUrl}`, fix: 'Check that the TLS proxy runs and forwards to this server with the original host name, as the README describes.' });
+    out.push({ ok: !!r?.ok, warn: true, what: `the dashboard answers at ${c.publicUrl}`, fix: 'Check that the TLS proxy runs and forwards to this server with the original host name, as the README describes.' });
   }
   out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
   const secrets = join(dirname(file), 'secrets.env'), names = secretNames(secrets);

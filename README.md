@@ -10,7 +10,7 @@ Contagents takes a query and a credential, works out the least access the job ne
 
 ## Set up
 
-You need Node 24 or newer and Docker 28 or newer, on macOS or Linux. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and Docker with SELinux enforcement also work, as described under [Rootless Docker and SELinux](#rootless-docker-and-selinux).
+You need Node 24 or newer and Docker 28 or newer with the buildx plugin, on macOS or Linux. On Ubuntu, `sudo apt install docker.io docker-buildx` gives you Docker, but the `nodejs` package may be older than 24, so take Node from [nodejs.org](https://nodejs.org) instead. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and Docker with SELinux enforcement also work, as described under [Rootless Docker and SELinux](#rootless-docker-and-selinux).
 
 ```sh
 ./install.sh
@@ -18,7 +18,7 @@ contagents service install
 contagents run "What is in my data folder?"
 ```
 
-`install.sh` links `contagents` into `~/.local/bin` and runs `contagents setup`. Setup checks the machine, asks for a model, a key and a folder, and makes a token. It writes to `~/.contagents`, or to `CONTAGENTS_HOME` if that is set. You can run it again at any time, and it never replaces a config or a key. `contagents doctor` repeats the checks.
+`install.sh` links `contagents` into `~/.local/bin` and runs `contagents setup`. Setup checks the machine, asks for a model, a key, a folder and the address teammates will use, and makes a token for you as an admin, so the setup pages in the dashboard can do the rest. It writes to `~/.contagents`, or to `CONTAGENTS_HOME` if that is set. You can run it again at any time, and it never replaces a config or a key. `contagents doctor` repeats the checks.
 
 To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and put `GITHUB_TOKEN=...` in `secrets.env` with no quotes.
 
@@ -80,7 +80,7 @@ Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/
 
 ### Setup pages
 
-An admin sees a Setup tab in the dashboard, where they can change the config without editing the file. Admin access comes only from the config file. A principal gets it with `"admin": true`, and a provider can name one group with `"admin": "<group>"`, whose members are admins. An agent cannot be an admin. Because the config is the policy, an admin can give themselves any access, so keep the list short.
+An admin sees a Setup tab in the dashboard, where they can change the config without editing the file. Admin access comes only from the config file. Setup gives it to the first principal. A principal gets it with `"admin": true`, and a provider can name one group with `"admin": "<group>"`, whose members are admins. An agent cannot be an admin. Because the config is the policy, an admin can give themselves any access, so keep the list short.
 
 Each change from the dashboard is checked like the file itself, and a change that would make the config invalid is refused with the reason. The server keeps the previous file as `config.json.bak` and records who changed what, which the Changes page shows. If someone edits the file while a page is open, the page's next change is refused, and it asks you to reload. Admin access and token hashes can only be changed in the file.
 
@@ -174,7 +174,7 @@ contagents.example.com {
 }
 ```
 
-`flush_interval -1` passes run progress on as it happens, which keeps MCP clients from giving up on a long run. With nginx, set `proxy_set_header Host $host`, `proxy_buffering off` and a `proxy_read_timeout` longer than `runTimeoutMs`. `contagents doctor` checks that the dashboard answers at the public address. People sign in through an identity provider there, and agents use their static tokens.
+`flush_interval -1` passes run progress on as it happens, which keeps MCP clients from giving up on a long run. With nginx, set `proxy_set_header Host $host`, `proxy_buffering off` and a `proxy_read_timeout` longer than `runTimeoutMs`. `contagents doctor` checks that the dashboard answers at the public address. People sign in through an identity provider there, and agents use their static tokens. A teammate who uses the CLI sets `CONTAGENTS_URL` to the public address and `CONTAGENTS_TOKEN` to the token from the People page, or runs `contagents login`.
 
 ## When access is missing
 
