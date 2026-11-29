@@ -59,7 +59,7 @@ Available: ${JSON.stringify(catalogue)}
 Existing package sets: ${JSON.stringify(known)}
 
 Reply with one JSON object and nothing else. Use either
-{"tools":["read"],"packages":[],"folders":{"name":"ro"},"services":{"name":[{"methods":["GET"],"pathPrefix":"/path"}]}}
+{"tools":["read"],"packages":[],"folders":{"<folder name>":"ro"},"services":{"<service name>":[{"methods":["GET"],"pathPrefix":"/path"}]}}
 or, when the available access cannot do the job,
 {"insufficient":"one sentence saying what is missing"}
 ${retry ? `
