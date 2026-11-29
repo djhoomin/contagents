@@ -1,7 +1,7 @@
 // Adds, re-keys and revokes principals for the people page. The server makes each token, stores only its hash and returns the token once.
 // Roles and owners are changed through PUT /v1/admin/config, which loadConfig checks like any other change.
 import { randomBytes } from 'node:crypto';
-import { ConfigError, hashToken, type Config } from '../policy.ts';
+import { ConfigError, baseUrl, hashToken, type Config } from '../policy.ts';
 import { change, type Ctx, type Route } from '../admin.ts';
 
 // A colon marks a provider user such as kc:1234, so a static principal never has one.
@@ -14,7 +14,7 @@ function issue(ctx: Ctx, name: string, edit: (p: any) => void, note: string) {
   const { version, config } = change(ctx, null, (raw) => { raw.principals ??= {}; edit(raw.principals); raw.principals[name].tokenSha256 = hashToken(token); }, note);
   return { name, token, version, ...(config.principals[name].owner !== undefined && { mcp: mcpCommand(config, token) }) };
 }
-const mcpCommand = (c: Config, token: string) => `claude mcp add --transport http contagents http://127.0.0.1:${c.port}/mcp --header "Authorization: Bearer ${token}"`;
+const mcpCommand = (c: Config, token: string) => `claude mcp add --transport http contagents ${baseUrl(c)}/mcp --header "Authorization: Bearer ${token}"`;
 
 export const route: Route = (ctx) => {
   if (ctx.path === '/v1/admin/principals' && ctx.method === 'POST') {

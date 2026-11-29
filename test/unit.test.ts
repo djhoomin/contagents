@@ -15,7 +15,7 @@ import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
 import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
-import { ConfigError, Denied, NeedsAccess, additions, authenticate, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
+import { ConfigError, Denied, NeedsAccess, additions, authenticate, baseUrl, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
 import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 import { due, matches, parseCron } from '../src/schedule.ts';
@@ -178,6 +178,10 @@ test('config loading fails closed', () => {
   assert.throws(() => load({ roles: { r: { admin: true } } }), /unknown field/);
   assert.throws(() => load({ runtime: '--privileged' }), /runtime/);
   assert.equal(load({ runtime: 'runsc' }).runtime, 'runsc');
+  assert.equal(baseUrl(load({ publicUrl: 'https://contagents.example.com/' })), 'https://contagents.example.com');
+  assert.equal(baseUrl(load({})), 'http://127.0.0.1:8787');
+  for (const bad of ['http://contagents.example.com', 'https://contagents.example.com/app', 'https://u:p@contagents.example.com', 'nope'])
+    assert.throws(() => load({ publicUrl: bad }), /publicUrl needs an https address/);
   const source = 'export default function (pi: any) {}\n', sha = createHash('sha256').update(source).digest('hex');
   mkdirSync(join(dir, 'conf/tools', sha), { recursive: true });
   writeFileSync(join(dir, 'conf/tools', sha, 'tool.ts'), source);

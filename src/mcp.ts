@@ -36,7 +36,7 @@ export const TOOL_LIST = [
     }, required: ['status'] } },
 ];
 
-type Context = { port: number; approvalMs: number; start: Start; db: Db; authenticate: (token: string) => Promise<Who | null> };
+type Context = { base: string; approvalMs: number; start: Start; db: Db; authenticate: (token: string) => Promise<Who | null> };
 class Fault extends Error {
   http: number; code: number; data?: object;
   constructor(http: number, code: number, message: string, data?: object) { super(message); this.http = http; this.code = code; this.data = data; }
@@ -108,7 +108,7 @@ async function call(msg: any, who: Who, modern: boolean, req: IncomingMessage, r
     });
   if (bad) throw new Fault(200, -32602, `the arguments do not match the ${name} input schema`);
   const result = (structured: Record<string, any>, text: string, isError = false) => done({ content: [{ type: 'text', text }], structuredContent: structured, isError });
-  const url = (id: string) => `http://127.0.0.1:${ctx.port}/#run=${id}`;
+  const url = (id: string) => `${ctx.base}/#run=${id}`;
 
   if (name === 'list_runs') {
     const runs = (ctx.db.prepare('SELECT id, status, query, at FROM runs WHERE principal = ? ORDER BY at DESC LIMIT ?').all(principal, args.limit ?? 20) as any[])
