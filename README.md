@@ -176,6 +176,8 @@ contagents.example.com {
 }
 ```
 
+On a host that teammates reach, use [rootless Docker](#rootless-docker-and-selinux). With the usual Docker, anyone who can use Docker is root on the host, so a bug in Contagents or someone who takes over the server could take over the host as well. With rootless Docker they only get the rights of the user that runs Contagents. `contagents doctor` warns when a server with a public address uses root Docker.
+
 `flush_interval -1` passes run progress on as it happens, which keeps MCP clients from giving up on a long run. With nginx, set `proxy_set_header Host $host`, `proxy_buffering off` and a `proxy_read_timeout` longer than `runTimeoutMs`. `contagents doctor` checks that the dashboard answers at the public address. People sign in through an identity provider there, and agents use their static tokens. A teammate who uses the CLI sets `CONTAGENTS_URL` to the public address and `CONTAGENTS_TOKEN` to the token from the People page, or runs `contagents login`.
 
 ## When access is missing
