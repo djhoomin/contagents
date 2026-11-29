@@ -43,6 +43,10 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
   const made = Date.parse(await quiet(['image', 'inspect', '-f', '{{.Created}}', from]));
   if (c.maxImageDays && made) out.push({ ok: made >= Date.now() - c.maxImageDays * 86_400_000, warn: true, what: `the pinned base image is newer than ${c.maxImageDays} days`,
     fix: 'Run "scripts/bump-base.sh" to pick up operating system patches, then restart the server.' });
+  if (c.publicUrl) {
+    const r = await fetch(c.publicUrl, { signal: AbortSignal.timeout(5000) }).catch(() => null);
+    out.push({ ok: !!r?.ok, what: `the dashboard answers at ${c.publicUrl}`, fix: 'Check that the TLS proxy runs and forwards to this server with the original host name, as the README describes.' });
+  }
   out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
   const secrets = join(dirname(file), 'secrets.env'), names = secretNames(secrets);
   for (const f of [secrets, join(dirname(file), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });

@@ -84,7 +84,7 @@ before(async () => {
   await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
   const host = `http://${process.env.TEST_HOST ?? 'host.docker.internal'}:${(fake.address() as AddressInfo).port}`;
   config = {
-    instance: 'test', runtime: process.env.CTA_TEST_RUNTIME, telemetry: { url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/otel` }, port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
+    instance: 'test', publicUrl: 'https://contagents.test', runtime: process.env.CTA_TEST_RUNTIME, telemetry: { url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/otel` }, port: 18787, registryPort: 15055, maxRuns: 2, hotImages: 1, runTimeoutMs: 60_000,
     models: { planner: { provider: 'fake', model: 'small' }, agent: { provider: 'fake', model: 'big' } },
     providers: { fake: { api: 'openai-completions', upstream: `${host}/v1`, keyEnv: 'MODEL_KEY' } },
     packages: { jq: { manager: 'apt', spec: 'jq', description: 'JSON' }, tree: { manager: 'apt', spec: 'tree', description: 'tree' } },
@@ -395,6 +395,8 @@ test('the dashboard is served locally with strict headers and other host names a
   new Script(await script.text()); // the stripped TypeScript must parse as JavaScript
   const rebound = await new Promise<number>((ok) => request('http://127.0.0.1:18787/v1/runs', { headers: { host: 'evil.example:18787', authorization: 'Bearer tok' } }, (r) => ok(r.statusCode!)).end());
   assert.equal(rebound, 421);
+  const proxied = await new Promise<number>((ok) => request('http://127.0.0.1:18787/', { headers: { host: 'contagents.test' } }, (r) => ok(r.statusCode!)).end());
+  assert.equal(proxied, 200, 'the public host name a TLS proxy forwards is served');
 });
 
 test('a follow-up sees earlier answers, and only its own caller can continue', async () => {
@@ -527,6 +529,9 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     // The dashboard round trip: provider, callback, one-time ticket, token.
     const hop = async (url: string) => (await fetch(url, { redirect: 'manual' })).headers.get('location')!;
     const callback = await hop(await hop('http://127.0.0.1:18787/v1/login/kc'));
+    assert.match(callback, /^http:\/\/127\.0\.0\.1:18787\/v1\/login\/callback\?/, 'a local sign-in returns to the local address');
+    const publicStart = await new Promise<string>((ok) => request('http://127.0.0.1:18787/v1/login/kc', { headers: { host: 'contagents.test' } }, (r) => ok(r.headers.location!)).end());
+    assert.equal(new URL(publicStart).searchParams.get('redirect_uri'), 'https://contagents.test/v1/login/callback', 'a sign-in through the proxy returns to the public address');
     const ticket = /#signin=(.+)$/.exec(await hop(callback))?.[1];
     assert.ok(ticket, 'the callback hands the page a ticket');
     const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', body: JSON.stringify({ ticket }) });
@@ -683,7 +688,7 @@ test('an agent gets needs_access with a link and only its owner can approve', as
   const stopped = (await runTool({ query: 'needs more' })).last.result;
   const id = stopped.structuredContent.run_id;
   assert.deepEqual([stopped.isError, stopped.structuredContent.status, stopped.structuredContent.adds.folders], [false, 'needs_access', { ro: 'ro' }], JSON.stringify(stopped));
-  assert.match(stopped.structuredContent.approve_url, new RegExp(`/#run=${id}$`));
+  assert.equal(stopped.structuredContent.approve_url, `https://contagents.test/#run=${id}`);
   assert.match(stopped.content[0].text, /Ask the user to approve it/);
   const asAgent = await fetch(`http://127.0.0.1:18787/v1/runs/${id}/approve`, { method: 'POST', headers: { authorization: 'Bearer atok' } });
   assert.equal(asAgent.status, 403);

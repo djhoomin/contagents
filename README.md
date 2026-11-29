@@ -139,7 +139,7 @@ People can sign in with an OIDC provider instead of a static token, and their gr
 }
 ```
 
-Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8787/v1/login/callback` as a redirect. The page renews its token a minute before it expires through `POST /v1/login/refresh`, because its content security policy keeps it from calling the provider itself. A caller signed in this way is named `<provider>:<subject>` in the history.
+Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8787/v1/login/callback` as a redirect, plus `<publicUrl>/v1/login/callback` when the server has a public address. The page renews its token a minute before it expires through `POST /v1/login/refresh`, because its content security policy keeps it from calling the provider itself. A caller signed in this way is named `<provider>:<subject>` in the history.
 
 The server checks the signature against the provider's published keys, which it fetches again when a token names an unknown key, at most once a minute, and keeps the last good keys if a fetch fails. It also checks the issuer, the audience (`audience`, or `clientId` when it is not set) and the expiry. It accepts RS256 and ES256 by default, and `algorithms` can add EdDSA. Roles follow the config on every run, so removing a mapping denies the next run. Set `"token": "access"` for providers that issue JWT access tokens for an API, and `"claim": "email"` for providers without groups, such as Google, where only verified addresses count. Issuers must use https, except on a loopback host. Static tokens keep working for scripts and agents.
 
@@ -147,12 +147,34 @@ The server checks the signature against the provider's published keys, which it 
 
 ## API
 
-All routes are on 127.0.0.1 and need a bearer token. Put a TLS proxy in front before exposing them beyond one machine.
+All routes are on 127.0.0.1 and need a bearer token. Teammates on other machines reach them through a public address, as the next section describes.
 
 - `POST /v1/runs` takes `{"query": "..."}` and returns `run_id`, `status`, `answer`, `plan` and `cache` (`base`, `hot`, `cold` or `built`). With `Accept: application/x-ndjson` it returns one event per line and ends with a `result` line that carries the status in `code`.
 - `GET /v1/runs` lists your last 50 runs.
 - `GET /v1/runs/<id>` returns one of your runs with its events.
 - `GET /v1/login` lists the sign-in providers without needing a token.
+
+## A public address for a team
+
+The server only listens on 127.0.0.1, so teammates on other machines reach it through a TLS proxy on the same host. Set the address they use in the config and restart the server.
+
+```json
+"publicUrl": "https://contagents.example.com"
+```
+
+The server then answers to that host name as well as the local ones, sends people who sign in through the proxy back to `https://contagents.example.com/v1/login/callback`, and puts the public address in approval links and in the `claude mcp add` command the People page shows. It refuses a public address that is not https, because tokens would cross the network in the clear. Requests under any other host name are still refused.
+
+[Caddy](https://caddyserver.com) gets a certificate by itself and keeps the original host name, so this is the whole Caddyfile.
+
+```
+contagents.example.com {
+	reverse_proxy 127.0.0.1:8787 {
+		flush_interval -1
+	}
+}
+```
+
+`flush_interval -1` passes run progress on as it happens, which keeps MCP clients from giving up on a long run. With nginx, set `proxy_set_header Host $host`, `proxy_buffering off` and a `proxy_read_timeout` longer than `runTimeoutMs`. `contagents doctor` checks that the dashboard answers at the public address. People sign in through an identity provider there, and agents use their static tokens.
 
 ## When access is missing
 

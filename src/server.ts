@@ -7,7 +7,7 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { ConfigError, Denied, NeedsAccess, isAdmin, additions, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
@@ -26,6 +26,7 @@ const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-sr
 
 export async function startServer(configFile: string, log: (line: string) => void = () => {}) {
   const boot = loadConfig(configFile);
+  const publicHost = boot.publicUrl && new URL(boot.publicUrl).host;
   const dir = dirname(resolve(configFile));
   mkdirSync(join(dir, 'state'), { recursive: true });
   const db = openDb(join(dir, 'state', 'contagents.db'));
@@ -208,8 +209,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
       res.end(JSON.stringify(body));
     };
     try {
-      // A page on another site could point its own name at 127.0.0.1, so only local host names are served.
-      if (!new RegExp(`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${boot.port}$`).test(req.headers.host ?? '')) return send(421, { error: 'use 127.0.0.1 or localhost' });
+      // A page on another site could point its own name at 127.0.0.1, so only local host names and the public one are served.
+      const host = req.headers.host ?? '', local = new RegExp(`^(127\\.0\\.0\\.1|localhost|\\[::1\\]):${boot.port}$`).test(host);
+      if (!local && host !== publicHost) return send(421, { error: 'use 127.0.0.1 or localhost, or the public address' });
       const page = req.method === 'GET' && pages.get(req.url ?? '');
       if (page) {
         res.writeHead(200, { 'content-type': `${page.type}; charset=utf-8`, ...PAGE_HEADERS });
@@ -217,10 +219,10 @@ export async function startServer(configFile: string, log: (line: string) => voi
       }
       if (!ready) return send(503, { error: 'the server is still starting' });
       if ((req.url ?? '').split('?')[0] === '/mcp') return await mcp(req, res, {
-        port: boot.port, approvalMs: APPROVAL_MS, start, db,
+        base: baseUrl(boot), approvalMs: APPROVAL_MS, start, db,
         authenticate: identify,
       });
-      const url = new URL(req.url ?? '/', 'http://x'), redirect = `http://127.0.0.1:${boot.port}/v1/login/callback`;
+      const url = new URL(req.url ?? '/', 'http://x'), redirect = `${local ? `http://127.0.0.1:${boot.port}` : baseUrl(boot)}/v1/login/callback`;
       // Sign-in needs no credential. GET /v1/login lists providers for the CLI and the page.
       if (req.method === 'GET' && url.pathname === '/v1/login') return send(200, { providers: Object.fromEntries(Object.entries(loadConfig(configFile).oidc)
         .map(([n, o]) => [n, { issuer: o.issuer, clientId: o.clientId, scopes: o.scopes ?? ['openid'], token: o.token ?? 'id' }])) });
