@@ -60,6 +60,9 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
   const base = `${baseRepo(c.instance)}:${baseFingerprint()}`;
   const haveBase = !!(await quiet(['image', 'inspect', '-f', 'ok', base]));
   const security = await quiet(['info', '-f', '{{json .SecurityOptions}}']), rootless = security.includes('name=rootless');
+  // Anyone who controls root Docker is root on the host, and a server teammates reach should not hand that out by mistake.
+  if (c.publicUrl) out.push({ ok: rootless, warn: true, what: 'Docker is rootless, which suits a shared host',
+    fix: 'Teammates reach this server, and a server that can use root Docker can become root on this host. Switch to rootless Docker as the README describes under "Rootless Docker and SELinux".' });
   for (const [n, f] of Object.entries(c.folders)) {
     // Your folders are never relabelled for you, because the label also changes what other programs on this machine may do with them.
     if (security.includes('name=selinux')) {
