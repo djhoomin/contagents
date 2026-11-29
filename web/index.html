@@ -34,6 +34,8 @@
         <label for="query">Ask</label>
         <p id="following" class="hint" hidden>Following up on <span id="following-query"></span>. <button id="unfollow" type="button" class="secondary">Start fresh</button></p>
         <textarea id="query" rows="3" required placeholder="Which files are in the reports folder?"></textarea>
+        <label for="files" class="hint">Files for this question, up to 5 and 10 MB in all. Only this conversation can read them, and they are removed a day after its last run.</label>
+        <input id="files" type="file" multiple accept=".csv,.tsv,.txt,.md,.json,.xml,.html,.pdf,.xlsx,.xls,.docx,.pptx,.png,.jpg,.jpeg,.gif,.webp">
         <button type="submit">Run</button>
       </form>
 

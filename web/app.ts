@@ -302,12 +302,27 @@ $('signin').addEventListener('submit', (e) => {
 });
 $('signout').addEventListener('click', () => signOut());
 $('unfollow').addEventListener('click', () => setFollowUp(null));
-$('ask').addEventListener('submit', (e) => {
+// Files go with the question as base64, which the server checks again before it writes anything.
+async function readFiles(input: HTMLInputElement): Promise<{ name: string; data: string }[] | string> {
+  const list = [...(input.files ?? [])];
+  if (list.length > 5) return 'Choose up to 5 files.';
+  if (list.reduce((n, f) => n + f.size, 0) > 10 * 1024 * 1024) return 'The files are over 10 MB in all.';
+  return Promise.all(list.map(async (f) => {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 32_768) text += String.fromCharCode(...bytes.subarray(i, i + 32_768));
+    return { name: f.name, data: btoa(text) };
+  }));
+}
+$('ask').addEventListener('submit', async (e) => {
   e.preventDefault();
   const query = $<HTMLTextAreaElement>('query').value.trim();
   if (!query) return;
-  follow('/v1/runs', followUp ? { query, continue: followUp.id } : { query }, query);
+  const input = $<HTMLInputElement>('files'), files = await readFiles(input);
+  if (typeof files === 'string') return notify($('ask'), files, true);
+  follow('/v1/runs', { query, ...(followUp && { continue: followUp.id }), ...(files.length && { files }) }, query);
   $<HTMLTextAreaElement>('query').value = '';
+  input.value = '';
   setFollowUp(null);
 });
 setInterval(() => { if (token && !document.hidden) loadRuns().catch(() => {}); }, 10_000);

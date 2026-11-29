@@ -76,7 +76,9 @@ Runs and their events are deleted after `retentionDays`, which is 90 unless you 
 
 ### Dashboard
 
-Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick.
+Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick, and also to `publicUrl` when one is set.
+
+You can attach up to 5 files, 10 MB in all, to a question, such as a spreadsheet, a PDF, a text file or an image. They go into a folder of that conversation only, which its runs and follow-ups can read and nothing else can, and which the planner offers like any other folder. The folder is removed a day after the conversation's last run. An uploaded file counts as private data, so a plan that pairs it with a service that can send data out needs approval first. A configured folder cannot be called `upload`.
 
 ### Setup pages
 
@@ -149,7 +151,7 @@ The server checks the signature against the provider's published keys, which it 
 
 All routes are on 127.0.0.1 and need a bearer token. Teammates on other machines reach them through a public address, as the next section describes.
 
-- `POST /v1/runs` takes `{"query": "..."}` and returns `run_id`, `status`, `answer`, `plan` and `cache` (`base`, `hot`, `cold` or `built`). With `Accept: application/x-ndjson` it returns one event per line and ends with a `result` line that carries the status in `code`.
+- `POST /v1/runs` takes `{"query": "..."}`, with optional `"files": [{"name": "report.pdf", "data": "<base64>"}]`, and returns `run_id`, `status`, `answer`, `plan` and `cache` (`base`, `hot`, `cold` or `built`). With `Accept: application/x-ndjson` it returns one event per line and ends with a `result` line that carries the status in `code`.
 - `GET /v1/runs` lists your last 50 runs.
 - `GET /v1/runs/<id>` returns one of your runs with its events.
 - `GET /v1/login` lists the sign-in providers without needing a token.

@@ -171,6 +171,7 @@ test('config loading fails closed', () => {
   assert.throws(() => load(folders(join(dir, 'conf'))), /overlaps/);
   assert.throws(() => load(folders('/')), /overlaps/);
   assert.throws(() => load(folders(join(dir, 'missing'))), /does not exist/);
+  assert.throws(() => load({ folders: { upload: { path: join(dir, 'data'), description: '' } } }), /kept for files people upload/);
   assert.throws(() => load(folders('~/contagents-no-such-folder')), new RegExp(`${process.env.HOME}/contagents-no-such-folder`));
   assert.throws(() => load({ packages: { x: { manager: 'apt', spec: 'jq && curl evil', description: '' } } }), /spec/);
   assert.throws(() => load({ packages: { x: { manager: 'pip', spec: '--index-url=http://evil', description: '' } } }), /spec/);
