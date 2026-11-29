@@ -417,6 +417,30 @@ test('a follow-up sees earlier answers, and only its own caller can continue', a
   assert.ok(!prompts.agent.includes('the budget is 41000'));
 });
 
+test('uploaded files reach only their own conversation, read-only, and are checked first', async () => {
+  const post = async (body: object) => {
+    const r = await fetch('http://127.0.0.1:18787/v1/runs', { method: 'POST', headers: { authorization: 'Bearer tok' }, body: JSON.stringify(body) });
+    return { code: r.status, ...(await r.json() as any) };
+  };
+  const files = [{ name: 'q3 sales.csv', data: Buffer.from('north,120\n').toString('base64') }];
+  plan = P({ folders: { upload: 'ro' } });
+  calls = [bash('cat "/work/upload/q3 sales.csv"; touch /work/upload/x')];
+  const first = await post({ query: `which region? ${++queries}`, files });
+  assert.equal(first.code, 200, JSON.stringify(first));
+  assert.match(first.answer, /north,120/);
+  assert.match(first.answer, /Read-only file system|Permission denied/);
+  assert.match(prompts.planner, /Files the caller uploaded with this question/);
+  calls = [bash('cat "/work/upload/q3 sales.csv"')];
+  const next = await post({ query: `and again? ${++queries}`, continue: first.run_id });
+  assert.match(next.answer, /north,120/, 'a follow-up sees the upload');
+  calls = [];
+  assert.equal((await run()).code, 403, 'another conversation has no upload to read');
+  for (const bad of [[{ name: '../x.csv', data: '' }], [{ name: 'run.sh', data: '' }], Array(6).fill(files[0]), 'x'])
+    assert.equal((await post({ query: 'x', files: bad })).code, 400, JSON.stringify(bad).slice(0, 60));
+  const big = await post({ query: 'x', files: [{ name: 'big.csv', data: Buffer.alloc(6 * 1024 * 1024).toString('base64') }, { name: 'big2.csv', data: Buffer.alloc(4 * 1024 * 1024 + 1024).toString('base64') }] });
+  assert.equal(big.code, 413, 'files over 10 MB are refused before they are written');
+});
+
 test('a subfolder plan mounts only that subfolder and cannot follow a symlink out', async () => {
   mkdirSync(join(root, 'ro/sub'), { recursive: true });
   writeFileSync(join(root, 'ro/sub/s.txt'), 'inside');

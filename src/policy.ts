@@ -124,6 +124,7 @@ export function loadConfig(file: string): Config {
     must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
     must(s.external === undefined || typeof s.external === 'boolean', `service ${n} has an external flag that is not true or false`);
   }
+  must(!has(c.folders, 'upload'), 'the folder name "upload" is kept for files people upload with a question');
   for (const [n, f] of Object.entries(c.folders)) must(f.private === undefined || typeof f.private === 'boolean', `folder ${n} has a private flag that is not true or false`);
 
   // A symlink or a writable parent could redirect a mount, so both are refused.

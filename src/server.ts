@@ -1,13 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { parsePlan, plannerPrompt } from './planner.ts';
-import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, type Config, type Grants, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
@@ -18,7 +18,12 @@ import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 type Approval = { from: string; plan: Plan; by: string };
-export type Start = (who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) => Promise<{ code: number; body: Record<string, any> }>;
+type Upload = { name: string; data: Buffer };
+// Files a caller brings with a question live in a folder of their conversation, which only that conversation's runs get, read-only.
+export const UPLOAD = 'upload';
+const UPLOAD_BYTES = 10 * 1024 * 1024, UPLOAD_FILES = 5, UPLOAD_MS = 86_400_000;
+const UPLOAD_TYPES = /\.(csv|tsv|txt|md|json|xml|html|pdf|xlsx|xls|docx|pptx|png|jpe?g|gif|webp)$/i;
+export type Start = (who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string, files?: Upload[]) => Promise<{ code: number; body: Record<string, any> }>;
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
 const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -45,6 +50,17 @@ export async function startServer(configFile: string, log: (line: string) => voi
   pages.set('/setup.css', { type: 'text/css', body: setupFiles('.css').join('\n') });
   const telemetry = boot.telemetry && exporter(boot.telemetry, join(dir, 'secrets.env'));
   let active = 0, ready = false;
+  const uploads = join(dir, 'state', 'uploads');
+  const uploadDir = (conversation: string) => join(uploads, conversation);
+  // The upload folder is added to the config and the grants of its own conversation only, so other runs never see it.
+  const withUpload = (c: Config, conversation: string) => {
+    if (existsSync(uploadDir(conversation))) c.folders[UPLOAD] = { path: uploadDir(conversation), description: 'Files the caller uploaded with this question' };
+    return c;
+  };
+  const grantsWith = (c: Config, who: Who): Grants => {
+    const g = grantsFor(c, who);
+    return c.folders[UPLOAD] ? { ...g, folders: { ...g.folders, [UPLOAD]: 'ro' } } : g;
+  };
 
   const cleanup = () => {
     try {
@@ -77,9 +93,23 @@ export async function startServer(configFile: string, log: (line: string) => voi
     }
     return Promise.all(started);
   }
-  const minutely = setInterval(() => { if (ready) try { void tick(); } catch (e) { console.error('schedules failed:', (e as Error).message); } }, 60_000);
+  // A conversation's uploads are removed a day after its last run.
+  const expireUploads = () => {
+    for (const d of existsSync(uploads) ? readdirSync(uploads) : []) if (statSync(uploadDir(d)).mtimeMs < Date.now() - UPLOAD_MS) rmSync(uploadDir(d), { recursive: true, force: true });
+  };
+  const minutely = setInterval(() => {
+    if (ready) try { void tick(); } catch (e) { console.error('schedules failed:', (e as Error).message); }
+    try { expireUploads(); } catch (e) { console.error('upload cleanup failed:', (e as Error).message); }
+  }, 60_000);
 
-  async function handle(id: string, who: Who, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string) {
+  async function handle(id: string, who: Who, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string, files?: Upload[]) {
+    const conversation = session ?? id;
+    if (files?.length) {
+      mkdirSync(uploadDir(conversation), { recursive: true, mode: 0o700 });
+      for (const f of files) writeFileSync(join(uploadDir(conversation), f.name), f.data, { mode: 0o600 });
+    }
+    if (existsSync(uploadDir(conversation))) utimesSync(uploadDir(conversation), new Date(), new Date());
+    const load = () => withUpload(loadConfig(configFile), conversation);
     const principal = who.name;
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
@@ -108,9 +138,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const history = turns.length ? JSON.stringify(turns) : '';
     try {
       for (const turn of ['', '-e']) {
-        const config = loadConfig(configFile);
+        const config = load();
         if (!known(config, who)) throw new Denied('this credential was revoked');
-        const grants = grantsFor(config, who);
+        const grants = grantsWith(config, who);
         emit({ type: 'planning' });
         const planStart = Date.now();
         // An approved plan was planned and shown to the caller already, and is checked again below.
@@ -134,9 +164,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
         const plan = parsed.plan;
 
         const check = () => { // policy is read again because it can change while a run is planned or built
-          const now = loadConfig(configFile);
+          const now = load();
           if (!known(now, who)) throw new Denied('this credential was revoked');
-          authorize(plan, grantsFor(now, who));
+          authorize(plan, grantsWith(now, who));
           checkTools(plan, now);
           return now;
         };
@@ -187,12 +217,12 @@ export async function startServer(configFile: string, log: (line: string) => voi
   }
 
   // Starts one run for the REST API and MCP alike. It answers 429 without a run ID when the server is full.
-  async function start(who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string) {
+  async function start(who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string, files?: Upload[]) {
     if (active >= boot.maxRuns) return { code: 429, body: { error: 'too many active runs' } as Record<string, any> };
     const id = randomBytes(8).toString('hex');
     accepted(id);
     active++;
-    try { return await handle(id, who, query, signal, emit, approved, session); } finally { active--; }
+    try { return await handle(id, who, query, signal, emit, approved, session, files); } finally { active--; }
   }
 
   // A JWT has two dots and a static token none. A bad JWT is just an invalid credential.
@@ -311,8 +341,11 @@ export async function startServer(configFile: string, log: (line: string) => voi
       }
       const chunks: Buffer[] = [];
       let size = 0;
-      for await (const c of req) { if ((size += c.length) > 65_536) return send(413, { error: 'body is over 64 KB' }); chunks.push(c); }
-      let query: unknown, approved: Approval | undefined, session: string | undefined, runAs = who;
+      // Base64 makes files a third larger, so the limit leaves room for the largest upload and its question.
+      const limit = Math.ceil(UPLOAD_BYTES * 4 / 3) + 65_536;
+      if (Number(req.headers['content-length']) > limit) return send(413, { error: 'the files are over 10 MB' });
+      for await (const c of req) { if ((size += c.length) > limit) return send(413, { error: 'the files are over 10 MB' }); chunks.push(c); }
+      let query: unknown, approved: Approval | undefined, session: string | undefined, runAs = who, files: Upload[] | undefined;
       if (approve) {
         // An agent can be talked into approving by the document that caused the request, so only its owner may approve.
         if (!who.oidc && loadConfig(configFile).principals[principal].owner) return send(403, { error: 'an agent cannot approve access, so ask the person who owns it' });
@@ -322,10 +355,11 @@ export async function startServer(configFile: string, log: (line: string) => voi
         if (!proposed) return send(404, { error: 'this run has no access waiting for approval' });
         if (Date.now() - row.at - row.ms > APPROVAL_MS) return send(410, { error: 'the approval expired, so run the query again' });
         // A person can only pass on access they hold, which matters for an owner whose roles come from their groups.
-        try { authorize(proposed, grantsFor(loadConfig(configFile), who)); } catch (e) { if (e instanceof Denied) return send(403, { error: `you cannot approve access you do not have yourself: ${e.message}` }); throw e; }
+        try { authorize(proposed, grantsWith(withUpload(loadConfig(configFile), row.session ?? approve), who)); } catch (e) { if (e instanceof Denied) return send(403, { error: `you cannot approve access you do not have yourself: ${e.message}` }); throw e; }
         // An approval works once, even when two arrive together.
         if (!db.prepare("UPDATE runs SET status = 'approved' WHERE id = ? AND status = 'needs_access'").run(approve).changes) return send(409, { error: 'this access was already approved' });
-        [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? undefined, row.principal === principal ? who : { name: row.principal }];
+        // The approved run joins the conversation, so it gets the same uploads.
+        [query, approved, session, runAs] = [row.query, { from: approve, plan: proposed, by: principal }, row.session ?? approve, row.principal === principal ? who : { name: row.principal }];
       } else {
         let body: any;
         try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { /* handled below */ }
@@ -336,15 +370,29 @@ export async function startServer(configFile: string, log: (line: string) => voi
           if (!from) return send(404, { error: 'there is no run of yours to continue' });
           session = from.session ?? from.id;
         }
+        if (body?.files !== undefined) {
+          const bad = (error: string) => send(400, { error });
+          if (!Array.isArray(body.files) || body.files.length > UPLOAD_FILES) return bad(`send up to ${UPLOAD_FILES} files as [{"name": "...", "data": "<base64>"}]`);
+          files = [];
+          for (const f of body.files) {
+            // The name becomes a path in the upload folder, so it is one plain file name with a known type.
+            if (typeof f?.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$/.test(f.name) || !UPLOAD_TYPES.test(f.name) || typeof f.data !== 'string') {
+              return bad('each file needs a plain name of up to 100 characters ending in a document, spreadsheet, text or image type, and base64 data');
+            }
+            files.push({ name: f.name, data: Buffer.from(f.data, 'base64') });
+          }
+          if (files.reduce((n, f) => n + f.data.length, 0) > UPLOAD_BYTES) return send(413, { error: 'the files are over 10 MB' });
+        }
       }
       if (typeof query !== 'string' || !query.trim()) return send(400, { error: 'send {"query": "..."}' });
+      if (query.length > 65_536) return send(413, { error: 'the question is over 64 KB' });
       const gone = new AbortController();
       res.on('close', () => { if (!res.writableFinished) gone.abort(); });
       const streaming = req.headers.accept === 'application/x-ndjson';
       const line = (o: object) => { if (streaming && !res.destroyed) res.write(JSON.stringify(o) + '\n'); };
       const r = await start(runAs, query, gone.signal, (e: Event) => line({ at: Date.now(), ...e }), (id) => {
         if (streaming) { res.writeHead(200, { 'content-type': 'application/x-ndjson' }); line({ type: 'accepted', run_id: id }); }
-      }, approved, session);
+      }, approved, session, files);
       if (streaming && res.headersSent) { line({ type: 'result', code: r.code, ...r.body }); res.end(); } else send(r.code, r.body);
     } catch (e) {
       // The message names the file and line for the server log, but it can quote the config, so the caller only learns where to look.
