@@ -211,7 +211,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       }
       throw new Error('unreachable');
     } catch (e) {
-      if (e instanceof NeedsAccess) return await finish(409, 'needs_access', { error: e.message, plan: audit.plan });
+      if (e instanceof NeedsAccess) return await finish(409, 'needs_access', { error: e.message, plan: audit.plan, ...(retry && { missing: retry.missing }) });
       if (e instanceof Denied) return await finish(403, 'denied', { error: e.message });
       console.error(`run ${id}:`, e);
       return await finish(500, 'failed', { error: (e as Error).message });

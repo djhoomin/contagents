@@ -94,7 +94,10 @@ function render(view: View): void {
 
 function approval(view: View): HTMLElement | null {
   const r = view.result;
-  if (view.status !== 'needs_access' || !r?.proposed) return null;
+  if (view.status !== 'needs_access') return null;
+  if (!r?.proposed) return el('div', { class: 'approval' },
+    r?.missing ? el('p', {}, `The agent said it needed this: ${r.missing}`) : null,
+    el('p', {}, 'The server could not give it more during the run. Try asking again in other words, for example by naming the file type or the tool it needs, or ask an admin for more access.'));
   if (r.approve_within_ms && Date.now() - (view.finished ?? 0) > r.approve_within_ms) return el('p', { class: 'hint' }, 'The approval time has passed, so run the query again.');
   const button = el('button', { type: 'button', onclick: () => { (button as HTMLButtonElement).disabled = true; follow(`/v1/runs/${view.id}/approve`, {}, view.query); } }, 'Allow for one run');
   return el('div', { class: 'approval' },

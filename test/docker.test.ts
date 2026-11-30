@@ -268,6 +268,8 @@ test('an escalation cannot reach new data, repeat a change or happen twice', asy
   assert.deepEqual([r.code, r.missing, r.planners, r.agents, r.repeats_changes, r.adds.packages], [409, ask.args.missing, 2, 1, true, ['jq']], JSON.stringify(r));
   r = await escalate(P(), jq, [ask]);
   assert.deepEqual([r.code, r.planners, r.agents, r.adds], [409, 2, 2, undefined], JSON.stringify(r));
+  r = await escalate(P(), P(), []);
+  assert.deepEqual([r.code, r.status, r.missing, r.proposed], [409, 'needs_access', ask.args.missing, undefined], 'a stop with nothing to approve still says what the agent needed');
 });
 
 const approve = async (id: string, token = 'tok') => {
