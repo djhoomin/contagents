@@ -430,6 +430,7 @@ test('uploaded files reach only their own conversation, read-only, and are check
   assert.match(first.answer, /north,120/);
   assert.match(first.answer, /Read-only file system|Permission denied/);
   assert.match(prompts.planner, /Files the caller uploaded with this question/);
+  assert.match(prompts.agent, /Files attached to this request: \\?"\/work\/upload\/q3 sales\.csv\\?"\. Quote these paths/, "the agent is told the file by name, quoted");
   calls = [bash('cat "/work/upload/q3 sales.csv"')];
   const next = await post({ query: `and again? ${++queries}`, continue: first.run_id });
   assert.match(next.answer, /north,120/, 'a follow-up sees the upload');
