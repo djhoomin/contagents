@@ -282,5 +282,5 @@ export function authorizeEscalation(first: Plan, second: Plan): void {
   });
   if (!isDeepStrictEqual(reach(first), reach(second))) throw new NeedsAccess('more folders or services cannot be added during a run');
   if (second.tools.every((t) => first.tools.includes(t)) && second.packages.every((p) => first.packages.includes(p)))
-    throw new NeedsAccess('no further tool or package was found');
+    throw new NeedsAccess('the planner found no other tool or package that could help');
 }

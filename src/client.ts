@@ -9,6 +9,7 @@ const HINTS: Record<number, string> = {
   401: 'The token was not accepted. Run "contagents login", run "contagents setup" or set CONTAGENTS_TOKEN.',
   429: 'Too many runs are active. Try again when one finishes.',
 };
+const STUCK = 'Try asking again in other words, for example by naming the file type or the tool it needs, or ask an admin for more access.';
 const fail = (message: string) => { console.error(message); process.exitCode = 1; };
 
 // node:http has no response timeout, and fetch gives up after five minutes.
@@ -70,7 +71,7 @@ async function stream(path: string, payload: object, asJson: boolean): Promise<v
   if (asJson) console.log(JSON.stringify(body, null, 2));
   else if (status === 200 && !(process.stdout.isTTY && shown === body.answer)) console.log(clean(body.answer)); // not already streamed
   // An approvable stop is explained by the prompt below, so it is not shown as a failure.
-  else if (status !== 200 && !body.proposed) console.error(`✗ ${clean(body.status)}. ${clean(body.error)}${body.missing ? `\n  The agent needed this. ${clean(body.missing)}` : ''}`);
+  else if (status !== 200 && !body.proposed) console.error(`✗ ${clean(body.status)}. ${clean(body.error)}${body.missing ? `\n  The agent needed this. ${clean(body.missing)}` : ''}${body.status === 'needs_access' ? `\n  ${STUCK}` : ''}`);
   console.error(`\n${status === 200 ? 'Done' : body.proposed ? 'Paused' : 'Stopped'} in ${secs(Date.now() - began)}, ${usage({ input, output, cost })}. Details: contagents show ${id}`);
   if (status !== 200) process.exitCode = 1;
   if (!body.proposed) return;
