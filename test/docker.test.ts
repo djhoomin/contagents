@@ -425,20 +425,21 @@ test('uploaded files reach only their own conversation, read-only, and are check
     return { code: r.status, ...(await r.json() as any) };
   };
   const files = [{ name: 'q3 sales.csv', data: Buffer.from('north,120\n').toString('base64') }];
-  plan = P({ folders: { upload: 'ro' } });
-  calls = [bash('cat "/work/upload/q3 sales.csv"; touch /work/upload/x')];
+  plan = P(); // the planner forgets the upload folder, and attaching files grants it anyway
+  calls = [bash('cat /work/upload/q3_sales.csv; touch /work/upload/x')];
   const first = await post({ query: `which region? ${++queries}`, files });
   assert.equal(first.code, 200, JSON.stringify(first));
   assert.match(first.answer, /north,120/);
   assert.match(first.answer, /Read-only file system|Permission denied/);
   assert.match(prompts.planner, /Files the caller uploaded with this question/);
-  assert.match(prompts.agent, /Files attached to this request: \\?"\/work\/upload\/q3 sales\.csv\\?"\. Quote these paths/, "the agent is told the file by name, quoted");
-  calls = [bash('cat "/work/upload/q3 sales.csv"')];
+  assert.match(prompts.agent, /Files attached to this request: \\?"\/work\/upload\/q3_sales\.csv\\?"\./, 'the agent is told the file by name, with the space replaced');
+  plan = P({ folders: { upload: 'ro' } });
+  calls = [bash('cat /work/upload/q3_sales.csv')];
   const next = await post({ query: `and again? ${++queries}`, continue: first.run_id });
   assert.match(next.answer, /north,120/, 'a follow-up sees the upload');
   calls = [];
   assert.equal((await run()).code, 403, 'another conversation has no upload to read');
-  for (const bad of [[{ name: '../x.csv', data: '' }], [{ name: 'run.sh', data: '' }], Array(6).fill(files[0]), 'x'])
+  for (const bad of [[{ name: 'a b.csv', data: '' }, { name: 'a_b.csv', data: '' }], [{ name: '../x.csv', data: '' }], [{ name: 'run.sh', data: '' }], Array(6).fill(files[0]), 'x'])
     assert.equal((await post({ query: 'x', files: bad })).code, 400, JSON.stringify(bad).slice(0, 60));
   const big = await post({ query: 'x', files: [{ name: 'big.csv', data: Buffer.alloc(6 * 1024 * 1024).toString('base64') }, { name: 'big2.csv', data: Buffer.alloc(4 * 1024 * 1024 + 1024).toString('base64') }] });
   assert.equal(big.code, 413, 'files over 10 MB are refused before they are written');

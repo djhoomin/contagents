@@ -8,7 +8,8 @@ import { parseCron } from './schedule.ts';
 import type { Telemetry } from './telemetry.ts';
 
 export type Mode = 'ro' | 'rw';
-export type Package = { manager: 'apt' | 'pip' | 'npm'; spec: string; description: string };
+// reads lists file extensions the package can open, so a plan that forgets it can be completed in code.
+export type Package = { manager: 'apt' | 'pip' | 'npm'; spec: string; description: string; reads?: string[] };
 export type Provider = { api: 'anthropic-messages' | 'openai-completions'; upstream: string; keyEnv?: string };
 export type ModelRef = { provider: string; model: string };
 export type Service = {
@@ -109,6 +110,7 @@ export function loadConfig(file: string): Config {
   for (const [n, p] of Object.entries(c.packages)) {
     must(['apt', 'pip', 'npm'].includes(p.manager), `package ${n} has an unknown manager`);
     must(typeof p.spec === 'string' && /^[A-Za-z0-9@][A-Za-z0-9._@/+=:~-]*$/.test(p.spec), `package ${n} has an invalid spec`);
+    must(p.reads === undefined || (Array.isArray(p.reads) && p.reads.every((e) => typeof e === 'string' && /^[a-z0-9]{1,8}$/.test(e))), `package ${n} needs reads to list lowercase file extensions such as "pdf"`);
   }
   // A tool whose file is missing or changed stays in the config but cannot be used, so one edited file does not stop every request.
   for (const [n, t] of Object.entries(c.tools)) {

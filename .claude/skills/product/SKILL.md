@@ -5,20 +5,20 @@ description: Keeps Contagents moving toward a usable product. Use when DJ asks w
 
 # Product
 
-DJ builds Contagents alone and wants it to become a product other people can use. This skill holds the project to that goal. It measures work against a written definition of "usable", tells DJ the shortest path to it, and says so plainly when an idea is a detour.
+DJ builds Contagents alone and wants it to become a product other people can use. This skill holds the project to that goal. It measures work against the outcomes of the current goal, tells DJ the shortest path to it, and says so plainly when an idea is a detour.
 
 ## Where things live
 
-- The definition of usable is the description of the GitHub milestone named **Usable** in `djhoomin/contagents`. Read it with `gh api repos/djhoomin/contagents/milestones --jq '.[] | select(.title=="Usable")'`.
-- The issues that must be done to meet it are assigned to that milestone.
+- The current goal is the one open GitHub milestone in `djhoomin/contagents`, and its description holds the outcomes that define it. Read it with `gh api repos/djhoomin/contagents/milestones --jq '.[0]'`. The first goal was **Usable**, which is closed, and the current one is **Team pilot**.
+- The issues that must be done to meet the goal are assigned to that milestone.
 - Everything else stays where it is now. Tracking issues #16 to #21 group the work by area, every item is a sub-issue of one of them, and every item has an `area:` label and a `size:` label (S, M or L). FUTURE.md only points at the issues.
 
 ## First run
 
-If the Usable milestone does not exist, draft it before anything else.
+If there is no open milestone, draft the next goal before anything else.
 
 1. Read README.md, docs/ and the open issues with their bodies.
-2. Write a definition of usable as three to six outcomes that a new user can observe, such as "a teammate installs it on a fresh Mac and runs a first query in under 15 minutes without editing JSON". Each outcome must be something DJ could test by hand in an afternoon.
+2. Write the goal as three to six outcomes that a new user can observe, such as "a teammate installs it on a fresh Mac and runs a first query in under 15 minutes without editing JSON". Each outcome must be something DJ could test by hand in an afternoon.
 3. List the open issues that each outcome needs, and list the gaps that have no issue yet.
 4. Show DJ the draft and wait for changes. Create the milestone, assign issues and create new issues only after DJ agrees.
 
@@ -44,5 +44,6 @@ Decide whether it serves an outcome in the definition. If it does, say which one
 ## Rules
 
 - Ask before creating, editing or closing milestones and issues, unless DJ already asked for that change.
-- Never change the definition of usable without DJ agreeing to the new text.
+- Never change the goal's outcomes without DJ agreeing to the new text.
+- When every issue in the milestone is closed and each outcome has been tested by hand, say so, recommend closing it, and draft the next goal for DJ to agree to.
 - Keep reports short. One table of outcomes and a few sentences of recommendation are enough.

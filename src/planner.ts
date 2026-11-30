@@ -34,6 +34,22 @@ function inside(base: string, sub: string): string {
   try { const p = realpathSync(`${base}/${sub}`); return under(p, base) ? p : ''; } catch { return ''; }
 }
 
+// Small planners often skip the package for a file type they cannot read, such as PDF, or the bash that runs it. This adds bash and a granted package
+// that declares it reads the type. Nothing is added that the grants lack, and the plan is still authorised afterwards.
+export function addReaders(plan: Plan, c: Config, g: Grants): Plan {
+  if (!g.tools.includes('bash')) return plan;
+  const types = new Set(Object.keys(plan.folders).flatMap((key) => {
+    const f = c.folders[folderOf(key)], sub = key.split('/').slice(1).join('/');
+    return f ? Object.keys(fileTypes(sub ? inside(f.path, sub) : f.path)) : [];
+  }));
+  const reads = (p: string) => c.packages[p]?.reads ?? [];
+  const missing = [...types].filter((t) => !plan.packages.some((p) => reads(p).includes(t)));
+  const add = [...new Set(missing.map((t) => g.packages.find((p) => !plan.packages.includes(p) && reads(p).includes(t))).filter((p) => p !== undefined))];
+  // A package is usable only through bash, so a plan with a package and no bash gets it too.
+  if (!add.length && (!plan.packages.length || plan.tools.includes('bash'))) return plan;
+  return { ...plan, tools: plan.tools.includes('bash') ? plan.tools : [...plan.tools, 'bash'], packages: [...plan.packages, ...add] };
+}
+
 // Shows only what the caller holds, so ungranted names never reach the model.
 export function plannerPrompt(c: Config, g: Grants, known: string[][], query: string, problem = '', retry?: { first: Plan; missing: string }, history = ''): string {
   const catalogue = {
