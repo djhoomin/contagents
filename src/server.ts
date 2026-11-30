@@ -25,8 +25,9 @@ const UPLOAD_BYTES = 10 * 1024 * 1024, UPLOAD_FILES = 5, UPLOAD_MS = 86_400_000;
 const UPLOAD_TYPES = /\.(csv|tsv|txt|md|json|xml|html|pdf|xlsx|xls|docx|pptx|png|jpe?g|gif|webp)$/i;
 export type Start = (who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string, files?: Upload[]) => Promise<{ code: number; body: Record<string, any> }>;
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
-const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
-const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'],
+  '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/fonts/unbounded-500.woff2': ['fonts/unbounded-500.woff2', 'font/woff2'], '/fonts/martian-mono.woff2': ['fonts/martian-mono.woff2', 'font/woff2'] };
+const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 
 export async function startServer(configFile: string, log: (line: string) => void = () => {}) {
@@ -39,8 +40,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
   const runner = new Runner(boot);
   // Browsers cannot run TypeScript, so the page's types are stripped once here, in the same way Node strips ours.
   const pages = new Map(Object.entries(PAGES).map(([url, [file, type]]) => {
-    const text = readFileSync(join(ROOT, 'web', file), 'utf8');
-    return [url, { type, body: file.endsWith('.ts') ? stripTypeScriptTypes(text) : text }];
+    const data = readFileSync(join(ROOT, 'web', file));
+    return [url, { type, body: file.endsWith('.ts') ? stripTypeScriptTypes(data.toString()) : data }];
   }));
   // Each setup page is its own file in web/setup/, so the pages are joined into one script and one stylesheet.
   const setupDir = join(ROOT, 'web', 'setup'), setupFiles = (ext: string) => (existsSync(setupDir) ? readdirSync(setupDir).filter((f) => f.endsWith(ext)).sort() : [])
@@ -248,7 +249,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (!local && host !== publicHost) return send(421, { error: 'use 127.0.0.1 or localhost, or the public address' });
       const page = req.method === 'GET' && pages.get(req.url ?? '');
       if (page) {
-        res.writeHead(200, { 'content-type': `${page.type}; charset=utf-8`, ...PAGE_HEADERS });
+        res.writeHead(200, { 'content-type': page.type.startsWith('font/') ? page.type : `${page.type}; charset=utf-8`, ...PAGE_HEADERS });
         return res.end(page.body);
       }
       if (!ready) return send(503, { error: 'the server is still starting' });

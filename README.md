@@ -1,4 +1,4 @@
-# Contagents
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg"><img src="docs/logo-light.svg" alt="Contagents" width="272"></picture></h1>
 
 Contagents lets a team hand questions to AI agents on a machine they control, and gives each agent only the access that one question needs.
 

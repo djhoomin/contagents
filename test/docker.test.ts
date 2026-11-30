@@ -395,6 +395,9 @@ test('the dashboard is served locally with strict headers and other host names a
   const script = await fetch('http://localhost:18787/app.js');
   assert.match(script.headers.get('content-type') ?? '', /javascript/);
   new Script(await script.text()); // the stripped TypeScript must parse as JavaScript
+  const font = await fetch('http://127.0.0.1:18787/fonts/unbounded-500.woff2');
+  assert.equal(font.headers.get('content-type'), 'font/woff2');
+  assert.equal(new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4)), 'wOF2'); // binary files must not be read as text
   const rebound = await new Promise<number>((ok) => request('http://127.0.0.1:18787/v1/runs', { headers: { host: 'evil.example:18787', authorization: 'Bearer tok' } }, (r) => ok(r.statusCode!)).end());
   assert.equal(rebound, 421);
   const proxied = await new Promise<number>((ok) => request('http://127.0.0.1:18787/', { headers: { host: 'contagents.test' } }, (r) => ok(r.statusCode!)).end());
