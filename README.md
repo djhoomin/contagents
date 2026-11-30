@@ -60,7 +60,22 @@ With rootless Docker, root inside a container is your own user on the host, so a
 
 When Docker enforces SELinux labels, containers cannot read files labelled for your home folder. Contagents labels its own broker config for containers, and leaves your folders alone, because a label also changes what other programs may do with them. `contagents doctor` checks each granted folder and prints the command to run, which is `chcon -R -t container_file_t <folder>`. New files inherit the label, but files moved in from elsewhere keep their old one, so run the command again after moving files in, or make the label permanent with `semanage fcontext` and `restorecon`. Agents still run confined as `container_t`.
 
-Both setups pass the full test suite, rootless Docker on Ubuntu 24.04 and SELinux on Fedora 44.
+On Ubuntu with the `docker.io` package, these commands switch to rootless Docker. They stop the root daemon and take you out of the `docker` group, because a user who can still reach root Docker gains nothing from rootless mode. Run them before `contagents service install`, or restart the service afterwards.
+
+```sh
+sudo apt install rootlesskit slirp4netns uidmap
+sudo systemctl disable --now docker.service docker.socket containerd
+sudo gpasswd -d $USER docker
+PATH=/usr/share/docker.io/contrib:$PATH dockerd-rootless-setuptool.sh install --force
+systemctl --user enable docker
+docker context create rootless --docker host=unix:///run/user/$(id -u)/docker.sock
+docker context use rootless
+sudo loginctl enable-linger $USER
+```
+
+`--force` is needed because the root daemon's socket file stays behind after it stops. The setup tool ends with an error that it cannot find `docker` next to itself, which is harmless with this package. With Docker's own packages, install `docker-ce-rootless-extras` and follow Docker's rootless guide instead. If another rootless containerd runs for your user, such as the one Lima starts for nerdctl, stop it first, because rootless Docker connects to it and then every container fails to mount.
+
+Both setups pass the full test suite, rootless Docker on Ubuntu 24.04 and 26.04 and SELinux on Fedora 44. Under rootless Docker, run the tests with `TEST_HOST` set to the host's own network address, such as `TEST_HOST=$(hostname -I | cut -d' ' -f1)`, because the containers cannot reach the test's fake model on the loopback address.
 
 ## Watching runs
 
