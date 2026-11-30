@@ -13,7 +13,7 @@ import { fromPi } from '../src/events.ts';
 import { plist, unit } from '../src/service.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
-import { fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
+import { addReaders, fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
 import { ConfigError, Denied, NeedsAccess, additions, authenticate, baseUrl, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
 import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
@@ -54,6 +54,20 @@ test('the planner sees only granted catalogue entries', () => {
   const p = plannerPrompt(c, { ...grants, tools: [...grants.tools, 'xlsx_rows', 'broken'] }, [['jq']], 'hi');
   assert.ok(p.includes('jq') && !p.includes('secretpkg') && !p.includes('salaries') && !p.includes('bash":'));
   assert.ok(p.includes('"xlsx_rows":"Read rows (needs packages jq)"') && !p.includes('SECRET TOOL') && !p.includes('BROKEN'), p);
+});
+
+test('a plan that forgets the package for a file type gets a granted one that reads it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cta-reads-'));
+  writeFileSync(join(dir, 'a.pdf'), ''); writeFileSync(join(dir, 'b.csv'), '');
+  const c: any = { folders: { up: { path: dir } }, packages: { poppler: { reads: ['pdf'] }, mupdf: { reads: ['pdf'] }, pandas: { reads: ['csv'] }, jq: {} } };
+  const g: Grants = { tools: ['read', 'bash'], packages: ['jq', 'poppler', 'mupdf'], folders: { up: 'ro' }, services: {} };
+  const forgot = { ...none, tools: ['read'], folders: { up: 'ro' as const } };
+  assert.deepEqual(addReaders(forgot, c, g), { ...forgot, tools: ['read', 'bash'], packages: ['poppler'] }, 'one granted reader, and pandas is not granted');
+  const fine = { ...forgot, tools: ['bash'], packages: ['mupdf'] };
+  assert.equal(addReaders(fine, c, g), fine, 'a plan with a reader is left alone');
+  assert.deepEqual(addReaders({ ...forgot, packages: ['poppler'] }, c, g).tools, ['read', 'bash'], 'a package without bash gets bash');
+  assert.equal(addReaders(forgot, c, { ...g, tools: ['read'] }), forgot, 'nothing is added without bash in the grants');
+  assert.equal(addReaders({ ...none, tools: ['read'] }, c, g).packages.length, 0, 'a plan without the folder gets nothing');
 });
 
 test('private data next to a service that can send it out needs approval', () => {
@@ -166,6 +180,9 @@ test('config loading fails closed', () => {
   };
   const folders = (...paths: string[]) => ({ folders: Object.fromEntries(paths.map((path, i) => [`f${i}`, { path, description: '' }])) });
   load(folders(join(dir, 'data')));
+  const pkg = (reads: unknown) => ({ packages: { pp: { manager: 'apt', spec: 'poppler-utils', description: 'p', reads } } });
+  load(pkg(['pdf']));
+  assert.throws(() => load(pkg(['.PDF'])), /reads/);
   assert.throws(() => load(folders(join(dir, 'data'), join(dir, 'data/inner'))), /overlaps/);
   assert.throws(() => load(folders(join(dir, 'link'))), /symlink/);
   assert.throws(() => load(folders(join(dir, 'conf'))), /overlaps/);
