@@ -180,6 +180,8 @@ On a host that teammates reach, use [rootless Docker](#rootless-docker-and-selin
 
 `flush_interval -1` passes run progress on as it happens, which keeps MCP clients from giving up on a long run. With nginx, set `proxy_set_header Host $host`, `proxy_buffering off` and a `proxy_read_timeout` longer than `runTimeoutMs`. `contagents doctor` checks that the dashboard answers at the public address. People sign in through an identity provider there, and agents use their static tokens. A teammate who uses the CLI sets `CONTAGENTS_URL` to the public address and `CONTAGENTS_TOKEN` to the token from the People page, or runs `contagents login`.
 
+The identity provider has to be reachable at its issuer address from both the server and the teammates' browsers, and that address must use https. Add `https://contagents.example.com/v1/login/callback` to the provider's allowed redirects. A Keycloak on the same host needs `--hostname` set to its public https address and `--proxy-headers=xforwarded` behind the proxy, so that the issuer in its tokens matches the one in the config. Expose only its `/realms/` and `/resources/` paths, which keeps the admin console off the internet.
+
 ## When access is missing
 
 An agent that lacks a tool or package can say so. The router then plans once more and starts a second container, and the response has `escalated`, `first_plan` and `missing`. The second plan may add tools and packages within your grants. It may not add a folder, a write mode or a service rule, because the agent's reason could come from a hostile document.
