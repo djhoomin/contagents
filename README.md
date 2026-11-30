@@ -1,6 +1,43 @@
 # Contagents
 
-Contagents takes a query and a credential, works out the least access the job needs, and runs it in a fresh pi container with only that access. Container images are cached and reused between requests that need the same packages.
+Contagents lets a team hand questions to AI agents on a machine they control, and gives each agent only the access that one question needs.
+
+I built it because the usual way to give an agent access is to give it everything the person running it has, and that stops being safe once agents read documents, web pages and API responses that someone else wrote. One instruction hidden in a PDF can turn an agent holding your GitHub token and your whole file share into someone else's agent. Working out the right access by hand for every question is tedious enough that nobody does it, so Contagents does it for every question instead.
+
+These are the choices that shape it.
+
+- **Access is decided per question.** What a person may use is only the ceiling. Each question gets the smallest part of it that the job needs, so someone with ten folders still gives the agent one folder when the question is about one file.
+- **A model proposes and code decides.** A planner model suggests the tools, packages, folders and services, and plain code checks that against the config. Anything beyond what the person asking holds needs another person's approval in the dashboard.
+- **Agents are treated as hostile, along with everything they read.** Each run gets a fresh read-only container with no network except a broker, and the API keys stay in the broker, so a hijacked agent can misuse what its run was given and nothing more.
+- **It runs on one host you control.** It needs Node and the Docker you already have, the server has no runtime dependencies, and with a local model your files never leave the machine.
+- **It's built for a team.** People sign in with your identity provider, roles say what each group may use, every run is recorded, and teammates reach it through the dashboard, the CLI or MCP from Claude Code.
+
+## How a question runs
+
+```mermaid
+flowchart LR
+  T["Teammates<br/>dashboard, CLI or MCP"] -->|question and token| S
+  subgraph host [Your host]
+    S["Contagents server<br/>roles, approvals, run log"]
+    P["Planner container<br/>no tools"]
+    K{"Policy check<br/>plain code"}
+    I[("Image store")]
+    A["Agent container<br/>read-only, isolated network"]
+    F[("Your folders")]
+    B["Broker<br/>holds the keys"]
+  end
+  S -->|plan| P
+  P -->|proposed access| K
+  K -->|"beyond the asker's grants"| S
+  K -->|allowed| I
+  I -->|image| A
+  F -.->|granted folders only| A
+  A -->|model and service calls| B
+  P --> B
+  B --> X[Model provider or local model]
+  B -->|allowed service rules| G[Services such as GitHub]
+  A -->|answer| S
+```
 
 1. A bearer token identifies a principal, and `config.json` says what that principal may use.
 2. A planner model with no tools proposes the tools, packages, folders and service rules for the query. It sees only what the caller holds.
