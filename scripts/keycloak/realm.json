@@ -2,7 +2,6 @@
   "realm": "contagents",
   "enabled": true,
   "loginTheme": "contagents",
-  "accessTokenLifespan": 3600,
   "groups": [{ "name": "analysts" }, { "name": "visitors" }],
   "users": [
     {
