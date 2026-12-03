@@ -1,5 +1,13 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg"><img src="docs/logo-light.svg" alt="Contagents" width="272"></picture></h1>
 
+<p>
+<a href="https://github.com/djhoomin/contagents/actions/workflows/ci.yml"><img src="https://github.com/djhoomin/contagents/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+<a href="https://github.com/djhoomin/contagents/releases/latest"><img src="https://img.shields.io/github/v/release/djhoomin/contagents?display_name=tag&sort=semver" alt="Latest release"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/djhoomin/contagents" alt="Licence"></a>
+<img src="https://img.shields.io/badge/node-%E2%89%A524-2c3539" alt="Node 24 or newer">
+<a href="https://contagents.djhuman.net"><img src="https://img.shields.io/badge/tour-contagents.djhuman.net-f2c12e" alt="Tour"></a>
+</p>
+
 Contagents lets a team hand questions to AI agents on a machine they control, and gives each agent only the access that one question needs.
 
 I built it because the usual way to give an agent access is to give it everything the person running it has, and that stops being safe once agents read documents, web pages and API responses that someone else wrote. One instruction hidden in a PDF can turn an agent holding your GitHub token and your whole file share into someone else's agent. Working out the right access by hand for every question is tedious enough that nobody does it, so Contagents does it for every question instead.
