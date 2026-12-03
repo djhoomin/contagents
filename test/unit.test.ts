@@ -70,6 +70,11 @@ test('a plan that forgets the package for a file type gets a granted one that re
   assert.equal(addReaders({ ...none, tools: ['read'] }, c, g).packages.length, 0, 'a plan without the folder gets nothing');
 });
 
+test('setup grants a reader for PDF and Excel files', () => {
+  const c = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'config.example.json'), 'utf8'));
+  for (const type of ['pdf', 'xlsx']) assert.ok(c.roles.analyst.packages.some((p: string) => c.packages[p].reads?.includes(type)), type);
+});
+
 test('private data next to a service that can send it out needs approval', () => {
   const c: any = { folders: { data: { path: '/d', description: '' }, open: { path: '/o', description: '', private: false } }, services: { gh: {}, local: { external: false } } };
   const post = [{ methods: ['GET', 'POST'], pathPrefix: '/x' }], get = [{ methods: ['GET'], pathPrefix: '/x' }];
@@ -163,7 +168,7 @@ test('fingerprints ignore order and change with the version', () => {
   assert.equal(fingerprint('x', ['a', 'b'], cat), fingerprint('x', ['b', 'a'], cat));
   assert.notEqual(fingerprint('x', ['a'], cat), fingerprint('y', ['a'], cat));
   assert.notEqual(fingerprint('x', ['a'], cat), fingerprint('x', ['a'], { a: { manager: 'apt', spec: 'a=2' } } as any));
-  assert.match(dockerfile('base', ['a', 'b'], cat), /FROM base\nRUN apt-get.* a=1 python3 python3-pip .*\nRUN pip install .* b==1\n/);
+  assert.match(dockerfile('base', ['a', 'b'], cat), /FROM base\nRUN apt-get.* a=1 python3 python3-pip python-is-python3 .*\nRUN pip install .* b==1\n/);
 });
 
 test('config loading fails closed', () => {
