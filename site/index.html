@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<!-- tour checked against main at ef3d660 on 2026-12-03 -->
+<!-- tour checked against main at 7d9e728 on 2026-12-03 -->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -230,7 +230,7 @@ footer .wrap { display: grid; gap: 8px; border-top: 1px solid var(--line); paddi
   <section class="act" id="provision"><div class="wrap">
     <div class="act-head">
       <h2>Give each role a ceiling</h2>
-      <p class="lede">The admin lists folders, services and packages once, then sets what each role may use. People sign in with the company's identity provider, and their groups pick their roles. A coding agent gets its own entry and an owner who approves anything extra. Select a row to see its config.</p>
+      <p class="lede">The admin lists folders, services and packages once, then sets what each role may use. People sign in with the company's identity provider, and their groups pick their roles. A coding agent gets its own entry and an owner who approves anything extra. People can also add Contagents to Claude on the web or the desktop app and sign in there as themselves, with an identity provider that supports it. Select a row to see its config.</p>
     </div>
     <div class="two">
       <div class="panel matrix-scroll">
@@ -313,7 +313,6 @@ function termLine(l) {
   if (l[0] === 'q') return `${esc(l[1])}<span class="p">${esc(l[3])}</span>`;
   return l[0] === 'o' ? esc(l[1]) : `<span class="${l[0]}">${esc(l[1])}</span>`;
 }
-$('term').innerHTML = TERM.map(termLine).join('\n');
 let termRun = 0;
 $('replay').onclick = async () => {
   const me = ++termRun, out = $('term'); out.innerHTML = '';
@@ -344,7 +343,7 @@ const CFG = {
   "analyst": {
     "tools": ["read", "ls", "bash"],
     "folders": { "finance": "ro", "contracts": "ro" },
-    "packages": ["openpyxl", "poppler"]
+    "packages": ["xlsx2csv", "poppler"]
   }
 },
 "oidc": {
@@ -413,15 +412,15 @@ matrix('maya');
 const S = [
   { title: 'Read a spreadsheet', sub: 'Maya attaches a file in the dashboard.', via: 'dashboard', who: 'Maya Lund, analyst', av: 'ML',
     q: 'How did churn move between Q2 and Q3, and which segment drove it?', files: ['churn-q3.xlsx'],
-    ceiling: { Folders: ['finance', 'contracts', 'upload'], Tools: ['read', 'ls', 'bash'], Packages: ['openpyxl', 'poppler'], Services: [] },
-    gets: ['upload', 'read', 'bash', 'openpyxl'],
+    ceiling: { Folders: ['finance', 'contracts', 'upload'], Tools: ['read', 'ls', 'bash'], Packages: ['xlsx2csv', 'poppler'], Services: [] },
+    gets: ['upload', 'read', 'bash', 'xlsx2csv'],
     log: [
       ['plan', '+0.0s', 'Planning'],
-      ['plan', '+2.1s', 'Planned. Folders upload (ro). Tools read, bash. Packages openpyxl.'],
+      ['plan', '+2.1s', 'Planned. Folders upload (ro). Tools read, bash. Packages xlsx2csv.'],
       ['check', '+2.1s', 'Allowed by role analyst. The finance and contracts folders are left out.'],
       ['image', '+2.4s', 'Image from the hot store, 0.3s'],
       ['agent', '+2.6s', 'Agent started on an isolated network'],
-      ['agent', '+4.0s', 'bash  python3 -c "import openpyxl; wb = openpyxl.load_workbook(\'/work/upload/churn-q3.xlsx\')…"'],
+      ['agent', '+4.0s', 'bash  xlsx2csv -a /work/upload/churn-q3.xlsx /tmp/sheets'],
       ['broker', '+4.1s', 'Model call claude-sonnet-5-5 through the broker, 6.2k in, 410 out'],
       ['answer', '+9.8s', 'Answered. Container and network removed.'],
     ],
@@ -492,7 +491,7 @@ const S = [
 ];
 let cur = 0, gen = 0;
 $('scenarios').innerHTML = S.map((s, i) => `<button type="button" data-i="${i}" aria-pressed="${i === 0}"><span class="via">${s.via}</span><b>${s.title}</b><span>${s.sub}</span></button>`).join('');
-$('scenarios').onclick = (e) => { const b = e.target.closest('button'); if (b) show(+b.dataset.i, true); };
+$('scenarios').onclick = (e) => { const b = e.target.closest('button'); if (b) { show(+b.dataset.i); $('go').click(); } };
 
 function grant(s, upTo) {
   const lit = upTo ? s.gets : [];
@@ -530,7 +529,7 @@ function result(s, phase) {
   const st = phase === 'approved' ? s.approved : s.status;
   r.innerHTML = `<div class="status ${st[0]}">${st[1]}</div>${plain(s.plain)}<p class="answer">${esc(s.answer)}</p>`;
 }
-function show(i, reset) {
+function show(i) {
   cur = i; gen++;
   for (const b of $('scenarios').children) b.setAttribute('aria-pressed', String(+b.dataset.i === i));
   const s = S[i];
@@ -541,14 +540,7 @@ function show(i, reset) {
   $('q-files').innerHTML = s.files.map((f) => `<span class="chip">${esc(f)}</span>`).join('');
   $('log').innerHTML = '';
   $('go').disabled = false; $('go').textContent = 'Run it';
-  if (reset) { setPipe({}); grant(s, false); result(s, 'idle'); return; }
-  // The page opens on a finished run so the first view shows the whole story.
-  const done = {}; for (const l of s.log) done[l[0]] = 'done';
-  if (s.block) done[s.block] = 'block';
-  if (s.stop) done[s.stop] = 'stop';
-  for (const l of s.log) logLine(l);
-  setPipe(done); grant(s, true); result(s, s.stop ? 'paused' : 'done');
-  $('go').textContent = 'Run again';
+  setPipe({}); grant(s, false); result(s, 'idle');
 }
 async function play(lines, s, me, base) {
   const state = { ...base };
@@ -564,7 +556,7 @@ async function play(lines, s, me, base) {
   return state;
 }
 $('go').onclick = async () => {
-  const s = S[cur]; show(cur, true); const me = gen;
+  const s = S[cur]; show(cur); const me = gen;
   $('go').disabled = true;
   const state = await play(s.log, s, me, {});
   if (!state) return;
@@ -580,6 +572,11 @@ async function approve(s) {
   setPipe(state); grant(s, 'approved'); result(s, 'approved');
 }
 show(0);
+// Each act plays the first time a visitor reaches it, so nobody arrives at a finished run.
+const firstView = new IntersectionObserver((entries) => {
+  for (const e of entries) if (e.isIntersecting) { firstView.unobserve(e.target); (e.target.id === 'setup' ? $('replay') : $('go')).click(); }
+}, { threshold: 0.35 });
+firstView.observe($('setup')); firstView.observe($('ask'));
 </script>
 </body>
 </html>

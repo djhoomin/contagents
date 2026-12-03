@@ -22,12 +22,12 @@ description: Keeps the public tour at site/index.html (contagents.djhuman.net) t
 
 3. Report what is out of date and what a new feature could add, such as a new example question. Recommend the smallest set of edits, and wait for DJ to agree before writing anything beyond fixing facts that are now wrong.
 4. Make the edits, then update the marker to the current `main` sha and today's date.
-5. Look at the page once with headless Chrome, light at desktop width and dark at phone width, and fix what the screenshots show.
+5. Look at the page once with headless Chrome, light at desktop width and dark at phone width, and fix what the screenshots show. Headless Chrome lays out at least 500 pixels wide, so a narrower screenshot cuts the page off. The setup terminal and the first example play when they scroll into view, and the long time budget lets them finish.
 
 ```sh
 C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-"$C" --headless --hide-scrollbars --blink-settings=preferredColorScheme=1 --window-size=1280,3800 --virtual-time-budget=4000 --screenshot=<scratchpad>/light.png file://$PWD/site/index.html
-"$C" --headless --hide-scrollbars --force-dark-mode --window-size=420,2600 --virtual-time-budget=4000 --screenshot=<scratchpad>/dark.png file://$PWD/site/index.html
+"$C" --headless --hide-scrollbars --blink-settings=preferredColorScheme=1 --window-size=1280,3800 --virtual-time-budget=30000 --screenshot=<scratchpad>/light.png file://$PWD/site/index.html
+"$C" --headless --hide-scrollbars --force-dark-mode --window-size=500,2600 --virtual-time-budget=30000 --screenshot=<scratchpad>/dark.png file://$PWD/site/index.html
 ```
 
 6. Commit on a branch and open a PR only when DJ asks, as for any other change. Deploy only when DJ asks, with `npx wrangler deploy`, which reads `wrangler.jsonc` at the repo root and serves the Worker `contagents-tour` on contagents.djhuman.net. If wrangler is not signed in, ask DJ to run `! npx wrangler login`. Always deploy from a clean checkout of `origin/main`, such as a temporary `git worktree add --detach <scratchpad>/deploy origin/main`, and remove it afterwards. Another branch may lack `wrangler.jsonc`, and then wrangler guesses a folder, publishes it as a new Worker and edits `package.json`.
