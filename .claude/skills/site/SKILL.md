@@ -30,7 +30,7 @@ C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 "$C" --headless --hide-scrollbars --force-dark-mode --window-size=420,2600 --virtual-time-budget=4000 --screenshot=<scratchpad>/dark.png file://$PWD/site/index.html
 ```
 
-6. Commit on a branch and open a PR only when DJ asks, as for any other change. Deploy only when DJ asks, with `npx wrangler deploy`, which reads `wrangler.jsonc` at the repo root and serves the Worker `contagents-tour` on contagents.djhuman.net. If wrangler is not signed in, ask DJ to run `! npx wrangler login`.
+6. Commit on a branch and open a PR only when DJ asks, as for any other change. Deploy only when DJ asks, with `npx wrangler deploy`, which reads `wrangler.jsonc` at the repo root and serves the Worker `contagents-tour` on contagents.djhuman.net. If wrangler is not signed in, ask DJ to run `! npx wrangler login`. Always deploy from a clean checkout of `origin/main`, such as a temporary `git worktree add --detach <scratchpad>/deploy origin/main`, and remove it afterwards. Another branch may lack `wrangler.jsonc`, and then wrangler guesses a folder, publishes it as a new Worker and edits `package.json`.
 
 ## Rules for the content
 
