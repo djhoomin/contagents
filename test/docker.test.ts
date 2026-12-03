@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer, request } from 'node:http';
@@ -448,6 +448,27 @@ test('uploaded files reach only their own conversation, read-only, and are check
   assert.equal(big.code, 413, 'files over 10 MB are refused before they are written');
 });
 
+test('the CLI and MCP attach files the way the dashboard does', async () => {
+  plan = P();
+  calls = [bash('cat /work/upload/churn_notes.txt')];
+  const data = Buffer.from('churn is 4%\n').toString('base64');
+  const viaMcp = await runTool({ query: `what is churn? ${++queries}`, files: [{ name: 'churn notes.txt', data }] });
+  assert.equal(viaMcp.last.result?.structuredContent.status, 'ok', JSON.stringify(viaMcp.last));
+  assert.match(viaMcp.last.result.structuredContent.answer, /churn is 4%/);
+  for (const files of [[{ name: '../x.txt', data }], 'x', [{ name: 'x.txt' }]]) assert.equal((await runTool({ query: 'x', files })).last.error?.code, -32602, JSON.stringify(files));
+  // The test server runs in this process, so the CLI must run without blocking it.
+  writeFileSync(join(root, 'churn notes.txt'), 'churn is 4%\n');
+  calls = [bash('cat /work/upload/churn_notes.txt')];
+  const env = { ...process.env, CONTAGENTS_URL: 'http://127.0.0.1:18787', CONTAGENTS_TOKEN: 'tok' };
+  const cli = (...a: string[]) => new Promise<{ code: number; out: string; err: string }>((ok) =>
+    execFile(process.execPath, ['src/cli.ts', 'run', ...a], { env }, (e, out, err) => ok({ code: e ? Number(e.code) : 0, out, err })));
+  const viaCli = await cli('--file', join(root, 'churn notes.txt'), `what is churn? ${++queries}`);
+  assert.equal(viaCli.code, 0, viaCli.err);
+  assert.match(viaCli.out, /churn is 4%/);
+  assert.match((await cli('--file', join(root, 'missing.txt'), 'x')).err, /Cannot read .*missing\.txt: ENOENT/);
+  assert.equal((await cli('x', '--file')).code, 2, 'a --file with no path prints the usage');
+});
+
 test('a subfolder plan mounts only that subfolder and cannot follow a symlink out', async () => {
   mkdirSync(join(root, 'ro/sub'), { recursive: true });
   writeFileSync(join(root, 'ro/sub/s.txt'), 'inside');
@@ -681,7 +702,7 @@ test('the MCP endpoint answers discovery and refuses bad requests', async () => 
   assert.deepEqual([old.status, old.last.error.code], [400, -32022]);
   assert.deepEqual([(await mcp('resources/list')).last.error.code], [-32601]);
   assert.equal((await mcp('tools/list', {}, { raw: '[]' })).status, 400);
-  assert.equal((await mcp('tools/list', {}, { raw: 'x'.repeat(70_000) })).status, 413);
+  assert.equal((await mcp('tools/list', {}, { raw: 'x'.repeat(14_100_000) })).status, 413);
   assert.equal((await mcp('tools/call', { name: 'approve', arguments: {} })).last.error.code, -32602);
   assert.equal((await mcp('tools/call', { name: 'run', arguments: { query: 'x', extra: 1 } })).last.error.code, -32602);
 });

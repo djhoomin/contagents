@@ -6,7 +6,7 @@ const USAGE = `usage:
   contagents doctor             check this machine and the configuration
   contagents serve [config]     start the server
   contagents service <action>   run in the background (install, uninstall, status, logs)
-  contagents run "<query>"      ask for something (--continue to follow up on your last run, --json for the full result)
+  contagents run "<query>"      ask for something (--file <path> to attach a file, up to 5, --continue to follow up on your last run, --json for the full result)
   contagents approve <run-id>   allow the extra access a stopped run asked for
   contagents tools add <file>   pin a reviewed tool by hash and print its config entry
   contagents runs               list your recent runs
@@ -15,7 +15,13 @@ const USAGE = `usage:
   contagents login [provider]   sign in with your organisation's identity provider
   contagents logout             forget that sign-in`;
 
-const args = process.argv.slice(2).filter((a) => a !== '--json' && a !== '--continue');
+const argv = process.argv.slice(2), files: string[] = [];
+for (let i; (i = argv.indexOf('--file')) !== -1;) {
+  const [, path] = argv.splice(i, 2);
+  if (!path) { console.error(USAGE); process.exit(2); }
+  files.push(path);
+}
+const args = argv.filter((a) => a !== '--json' && a !== '--continue');
 const follow = process.argv.includes('--continue');
 const json = process.argv.includes('--json');
 const [cmd, arg] = args;
@@ -63,7 +69,7 @@ try {
     console.log(`token (give to the caller)  ${token}\ntokenSha256 (put in config) ${hashToken(token)}`);
   } else if (cmd === 'login') process.exitCode = (await (await import('./login.ts')).login(arg)) ? 0 : 1;
   else if (cmd === 'logout') (await import('./login.ts')).logout();
-  else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json, follow);
+  else if (cmd === 'run' && arg) await (await import('./client.ts')).run(args.slice(1).join(' '), json, follow, files);
   else if (cmd === 'approve' && arg) await (await import('./client.ts')).approve(arg, json);
   else if (cmd === 'tools' && arg === 'add' && args[2]) (await import('./tools.ts')).addTool(args[2]);
   else if (cmd === 'runs') await (await import('./client.ts')).runs();

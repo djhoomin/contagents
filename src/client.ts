@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { basename } from 'node:path';
 import { request as secure } from 'node:https';
 import { createInterface } from 'node:readline/promises';
 import { apiUrl, readToken } from './home.ts';
@@ -31,13 +33,18 @@ async function json(res: AsyncIterable<any>): Promise<any> {
 }
 const refused = async (code: number, res: any) => fail(HINTS[code] ?? clean((await json(res).catch(() => ({}))).error ?? `The server replied ${code}.`));
 
-export async function run(query: string, asJson: boolean, follow = false) {
-  if (!follow) return stream('/v1/runs', { query }, asJson);
+export async function run(query: string, asJson: boolean, follow = false, paths: string[] = []) {
+  const files = [];
+  for (const p of paths) {
+    try { files.push({ name: basename(p), data: readFileSync(p).toString('base64') }); } catch (e) { return fail(`Cannot read ${p}: ${(e as NodeJS.ErrnoException).code}.`); }
+  }
+  const attach = files.length ? { files } : {};
+  if (!follow) return stream('/v1/runs', { query, ...attach }, asJson);
   const { code, res } = await call('GET', '/v1/runs');
   if (code !== 200) return refused(code, res);
   const last = (await json(res)).runs[0];
   if (!last) return fail('There is no earlier run to follow up on.');
-  return stream('/v1/runs', { query, continue: last.id }, asJson);
+  return stream('/v1/runs', { query, continue: last.id, ...attach }, asJson);
 }
 export const approve = (id: string, asJson: boolean) =>
   /^[0-9a-f]{16}$/.test(id) ? stream(`/v1/runs/${id}/approve`, {}, asJson) : fail('A run ID has 16 letters and digits. "contagents runs" lists them.');
