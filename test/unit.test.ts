@@ -240,6 +240,8 @@ test('config loading fails closed', () => {
   assert.ok(!known(sso({ roles: {} }), { name: 'kc:1', oidc: { issuer: 'kc', values: ['analysts'] } }), 'removing a mapping removes the access');
   assert.throws(() => sso({ issuer: 'http://id.example' }), /https issuer/);
   sso({ issuer: 'http://127.0.0.1:9' });
+  assert.equal(sso({ mcp: true }).oidc.kc.mcp, true);
+  assert.throws(() => load({ roles: {}, oidc: Object.fromEntries(['a', 'b'].map((n) => [n, { issuer: `https://${n}.example`, clientId: 'cli', roles: {}, mcp: true }])) }), /only one oidc provider/);
   assert.throws(() => sso({ roles: { analysts: ['nope'] } }), /unknown role/);
   assert.throws(() => sso({ algorithms: ['HS256'] }), /valid optional fields/);
   assert.throws(() => sso({ extra: 1 }), /valid optional fields/);
@@ -282,6 +284,10 @@ test('a JWT is refused for every header and claim fault', () => {
   for (const [what, jwt] of faults) assert.throws(() => checkJwt(jwt, o, keys, now), BadToken, what);
   assert.throws(() => checkJwt(make({ alg: 'EdDSA', kid: 'd' }, claims, ed.privateKey, null), { ...o, algorithms: undefined }, keys, now), BadToken, 'EdDSA is off by default');
   checkJwt(make({ alg: 'RS256', kid: 'r' }, { ...claims, aud: ['cli', 'other'], azp: 'cli' }), o, keys, now);
+  const mcp = 'https://contagents.example/mcp';
+  checkJwt(make({ alg: 'RS256', kid: 'r' }, { ...claims, aud: [mcp, 'account'], azp: 'claude' }), o, keys, now, mcp);
+  assert.throws(() => checkJwt(good, o, keys, now, mcp), BadToken, 'a dashboard token is not for MCP');
+  assert.throws(() => checkJwt(make({ alg: 'RS256', kid: 'r' }, { ...claims, aud: mcp }), o, keys, now), BadToken, 'an MCP token is not for the dashboard');
   assert.deepEqual(claimValues({ groups: ['a', 1, 'b'] }, o), ['a', 'b']);
   assert.throws(() => claimValues({ _claim_names: { groups: 'src1' } }, o), /overage/);
   assert.throws(() => claimValues({ email: 'a@b', email_verified: false }, { ...o, claim: 'email' }), /not verified/);
