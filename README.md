@@ -150,6 +150,8 @@ An admin sees a Setup tab in the dashboard, where they can change the config wit
 
 Each change from the dashboard is checked like the file itself, and a change that would make the config invalid is refused with the reason. The server keeps the previous file as `config.json.bak` and records who changed what, which the Changes page shows. If someone edits the file while a page is open, the page's next change is refused, and it asks you to reload. Admin access and token hashes can only be changed in the file.
 
+A service's `baseUrl` must use https, or plain http to this machine as `localhost` or `host.docker.internal`, which is how the broker reaches the host. This holds for the file and for every page, so a secret never crosses a network unencrypted by accident. Under rootless Docker, `host.docker.internal` is not the host, so a service on the host needs the host's own address and `"plainHttp": true` on the service in the file. Use that flag only for a host on a network you trust.
+
 ### Exporting traces
 
 To send each run as an OpenTelemetry trace to Jaeger, Phoenix, Langfuse or another OTLP backend, add a `telemetry` block to the config and restart the server.

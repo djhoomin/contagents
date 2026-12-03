@@ -4,18 +4,17 @@ import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSyn
 import { dirname, join } from 'node:path';
 import { change, readRaw, type Ctx, type Route } from '../admin.ts';
 import { secretNames } from '../home.ts';
-import { ConfigError, LOOPBACK } from '../policy.ts';
+import { ConfigError, safeServiceUrl } from '../policy.ts';
 
 const bad = (error: string) => ({ code: 400, body: { error } });
 const secretsFile = (ctx: Ctx) => join(dirname(ctx.configFile), 'secrets.env');
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// Checks the fields the page edits and returns the error, or null when the service is valid.
+// Checks the fields the page edits and returns the error, or null when the service is valid. The page never sends plainHttp, so only the file can set it.
 export function serviceError(s: any): string | null {
   if (!isObject(s) || typeof s.description !== 'string' || !s.description.trim()) return 'a service needs a description';
   const url = typeof s.baseUrl === 'string' ? URL.parse(s.baseUrl) : null;
-  if (!url || /[?#]/.test(s.baseUrl) || !(url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.test(url.hostname))))
-    return 'the base URL must be https, or http on a loopback host, with no query or fragment';
+  if (!url || /[?#]/.test(s.baseUrl) || !(s.plainHttp === true || safeServiceUrl(s.baseUrl))) return 'the base URL must be https, or http on this machine (localhost or host.docker.internal), with no query or fragment';
   if (s.auth === undefined) return null;
   const a = s.auth;
   if (!isObject(a) || Object.keys(a).some((k) => !['header', 'prefix', 'secretEnv'].includes(k))) return 'auth has an unknown field';
