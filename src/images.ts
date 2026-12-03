@@ -21,7 +21,8 @@ export function fingerprint(base: string, packages: string[], catalogue: Record<
 export function dockerfile(baseTag: string, packages: string[], catalogue: Record<string, Package>): string {
   const of = (m: string) => packages.filter((p) => catalogue[p].manager === m).map((p) => catalogue[p].spec).sort();
   const pip = of('pip'), npm = of('npm');
-  const apt = [...of('apt'), ...(pip.length ? ['python3', 'python3-pip'] : [])];
+  // Agents often type python, so python-is-python3 makes that work too.
+  const apt = [...of('apt'), ...(pip.length ? ['python3', 'python3-pip', 'python-is-python3'] : [])];
   const out = [`FROM ${baseTag}`];
   if (apt.length) out.push(`RUN apt-get update && apt-get install -y --no-install-recommends ${apt.join(' ')} && rm -rf /var/lib/apt/lists/*`);
   if (pip.length) out.push(`RUN pip install --no-cache-dir --break-system-packages --only-binary :all: ${pip.join(' ')}`);

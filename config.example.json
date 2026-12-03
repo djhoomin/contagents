@@ -18,7 +18,8 @@
   "packages": {
     "pandas": { "manager": "pip", "spec": "pandas==2.3.3", "description": "Python data analysis" },
     "jq": { "manager": "apt", "spec": "jq", "description": "Command line JSON processor" },
-    "poppler": { "manager": "apt", "spec": "poppler-utils", "description": "Reads PDF files, with pdftotext and pdfinfo" }
+    "poppler": { "manager": "apt", "spec": "poppler-utils", "description": "Reads PDF files, with pdftotext and pdfinfo", "reads": ["pdf"] },
+    "xlsx2csv": { "manager": "pip", "spec": "xlsx2csv==0.8.6", "description": "Reads Excel .xlsx files. Run xlsx2csv -a file.xlsx /tmp/sheets to write each sheet to /tmp/sheets/<sheet name>.csv, then read those files", "reads": ["xlsx"] }
   },
   "folders": {
     "data": { "path": "~/contagents-data", "description": "Reports and documents" }
@@ -34,7 +35,7 @@
   "roles": {
     "analyst": {
       "tools": ["read", "grep", "find", "ls", "bash"],
-      "packages": ["pandas", "jq", "poppler"],
+      "packages": ["pandas", "jq", "poppler", "xlsx2csv"],
       "folders": { "data": "ro" }
     },
     "triager": {
