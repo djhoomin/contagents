@@ -2,12 +2,14 @@
 # Runs a throwaway Keycloak with a "contagents" realm for trying OIDC sign-in locally.
 # The test user alice is in the analysts group, and her password is in scripts/keycloak/realm.json.
 # MCP clients such as Claude sign in with Claude's published client ID document, and their tokens name the MCP address as audience.
-# Set CONTAGENTS_MCP_URL to the public MCP address when the server has one, such as https://contagents.example.com/mcp.
+# Set CONTAGENTS_URL to the server's public address when it has one, such as https://contagents.example.com, and KEYCLOAK_URL to Keycloak's.
+# Access tokens last Keycloak's default of 5 minutes, so the dashboard renews them well inside the 30 minute session idle time.
 # Stop it with: docker rm -f contagents-keycloak
 set -e
 cd "$(dirname "$0")"
 KC=${KEYCLOAK_URL:-http://localhost:18080}
-MCP=${CONTAGENTS_MCP_URL:-http://127.0.0.1:8787/mcp}
+URL=${CONTAGENTS_URL:-http://127.0.0.1:8787}
+MCP=$URL/mcp
 PASSWORD=$(openssl rand -hex 12)
 docker rm -f contagents-keycloak >/dev/null 2>&1 || true
 docker run -d --name contagents-keycloak -p 127.0.0.1:18080:8080 \
@@ -26,6 +28,9 @@ api() { method=$1 path=$2; shift 2; curl -fsS -X "$method" -H "authorization: Be
 # Clients that register themselves put the groups claim in their access tokens through this default scope.
 api POST /client-scopes -d '{"name":"contagents-groups","protocol":"openid-connect","attributes":{"include.in.token.scope":"false"},
   "protocolMappers":[{"name":"groups","protocol":"openid-connect","protocolMapper":"oidc-group-membership-mapper","config":{"full.path":"false","access.token.claim":"true","claim.name":"groups"}}]}'
+# The dashboard signs in at the local address and at the public one.
+CLIENT=$(api GET '/clients?clientId=contagents' | sed 's/^\[{"id":"\([^"]*\)".*/\1/')
+api PUT "/clients/$CLIENT" -d '{"redirectUris":["http://127.0.0.1:8787/v1/login/callback","'"$URL"'/v1/login/callback"]}'
 SCOPE=$(api GET /client-scopes | tr '{' '\n' | grep '"name":"contagents-groups"' | sed 's/.*"id":"\([^"]*\)".*/\1/')
 api PUT "/default-default-client-scopes/$SCOPE"
 # Only client ID documents on claude.ai are accepted, and only for the MCP address. Claude Code's document redirects to an http loopback address,
@@ -34,4 +39,4 @@ api PUT /client-policies/profiles -d '{"profiles":[{"name":"mcp-clients","execut
   "cimd-allow-permitted-domains":["claude.ai","localhost","127.0.0.1"],"cimd-allow-http-scheme":true,"accept-public-client-with-confidential-client-only-grant":true,"cimd-resource-indicator-allow-list":["'"$MCP"'"]}}]}]}'
 api PUT /client-policies/policies -d '{"policies":[{"name":"mcp-clients","enabled":true,"conditions":[{"condition":"client-id-uri","configuration":{
   "client-id-uri-scheme":["https"],"client-id-uri-allow-permitted-domains":["claude.ai"]}}],"profiles":["mcp-clients"]}]}'
-echo " ready at $KC/realms/contagents, with MCP sign-in for $MCP"
+echo " ready at $KC/realms/contagents for Contagents at $URL"
