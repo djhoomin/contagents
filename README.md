@@ -3,7 +3,7 @@
 <p>
 <a href="https://github.com/djhoomin/contagents/actions/workflows/ci.yml"><img src="https://github.com/djhoomin/contagents/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 <a href="https://github.com/djhoomin/contagents/releases/latest"><img src="https://img.shields.io/github/v/release/djhoomin/contagents?display_name=tag&sort=semver" alt="Latest release"></a>
-<a href="LICENSE"><img src="https://img.shields.io/github/license/djhoomin/contagents" alt="Licence"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-2c3539" alt="Licence"></a>
 <img src="https://img.shields.io/badge/node-%E2%89%A524-2c3539" alt="Node 24 or newer">
 <a href="https://contagents.djhuman.net"><img src="https://img.shields.io/badge/tour-contagents.djhuman.net-f2c12e" alt="Tour"></a>
 </p>
