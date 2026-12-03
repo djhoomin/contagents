@@ -88,7 +88,7 @@ Block with progress for the first version. The run ID is already a durable handl
 1. Any `Origin` header gets 403. MCP clients are not browsers, and the dashboard never calls `/mcp`.
 2. Any method other than POST gets 405 with `Allow: POST`.
 3. A missing or unknown bearer token gets 401 with `WWW-Authenticate: Bearer`.
-4. The body must be `application/json`, at most 64 KB as on `/v1/runs`, and one JSON-RPC object. A batch gets 400 with `-32600`.
+4. The body must be `application/json`, small enough to hold 10 MB of base64 files and a question as on `/v1/runs`, and one JSON-RPC object. A batch gets 400 with `-32600`.
 5. `initialize`, or a `MCP-Protocol-Version` of `2025-06-18` or `2025-11-25`, selects legacy mode. `2026-07-28` is modern and needs matching `Mcp-Method` and `Mcp-Name`, or it gets 400 with `-32020`. Anything else gets 400 with `-32022` and `{"supported": ["2026-07-28", "2025-11-25", "2025-06-18"]}`.
 
 `initialize` echoes a supported legacy version, or offers `2025-11-25`, with `capabilities: {"tools": {}}`. It never sets `Mcp-Session-Id`. Notifications get 202, and `ping` returns `{}`. Every result carries `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`, and `tools/list` and `server/discover` add `ttlMs: 3600000` and `cacheScope: "private"`. The `instructions` say "When run returns needs_access, show the user the approve_url and the access it lists, and wait until they say they approved it. Then call get_run with the run_id. You cannot approve access yourself."

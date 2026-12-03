@@ -18,11 +18,30 @@ import { due, parseCron } from './schedule.ts';
 
 const NOTHING: Plan = { tools: [], packages: [], folders: {}, services: {} };
 type Approval = { from: string; plan: Plan; by: string };
-type Upload = { name: string; data: Buffer };
+export type Upload = { name: string; data: Buffer };
 // Files a caller brings with a question live in a folder of their conversation, which only that conversation's runs get, read-only.
 export const UPLOAD = 'upload';
 const UPLOAD_BYTES = 10 * 1024 * 1024, UPLOAD_FILES = 5, UPLOAD_MS = 86_400_000;
 const UPLOAD_TYPES = /\.(csv|tsv|txt|md|json|xml|html|pdf|xlsx|xls|docx|pptx|png|jpe?g|gif|webp)$/i;
+// Base64 makes files a third larger, so a body may hold the largest upload and its question.
+export const BODY_LIMIT = Math.ceil(UPLOAD_BYTES * 4 / 3) + 65_536;
+// The API and MCP both take files as [{name, data}], so both check them here before anything is written.
+export function parseFiles(raw: unknown): { files: Upload[] } | { code: number; error: string } {
+  if (!Array.isArray(raw) || raw.length > UPLOAD_FILES) return { code: 400, error: `send up to ${UPLOAD_FILES} files as [{"name": "...", "data": "<base64>"}]` };
+  const files: Upload[] = [];
+  for (const f of raw) {
+    // The name becomes a path in the upload folder, so it is one plain file name with a known type.
+    if (typeof f?.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$/.test(f.name) || !UPLOAD_TYPES.test(f.name) || typeof f.data !== 'string') {
+      return { code: 400, error: 'each file needs a plain name of up to 100 characters ending in a document, spreadsheet, text or image type, and base64 data' };
+    }
+    // Spaces and brackets become underscores, because small models leave paths unquoted in shell commands.
+    const name = f.name.replace(/[ ()]/g, '_');
+    if (files.some((g) => g.name === name)) return { code: 400, error: `two files would both be saved as ${name}` };
+    files.push({ name, data: Buffer.from(f.data, 'base64') });
+  }
+  if (files.reduce((n, f) => n + f.data.length, 0) > UPLOAD_BYTES) return { code: 413, error: 'the files are over 10 MB' };
+  return { files };
+}
 export type Start = (who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string, files?: Upload[]) => Promise<{ code: number; body: Record<string, any> }>;
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
 const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'],
@@ -346,8 +365,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       }
       const chunks: Buffer[] = [];
       let size = 0;
-      // Base64 makes files a third larger, so the limit leaves room for the largest upload and its question.
-      const limit = Math.ceil(UPLOAD_BYTES * 4 / 3) + 65_536;
+      const limit = BODY_LIMIT;
       if (Number(req.headers['content-length']) > limit) return send(413, { error: 'the files are over 10 MB' });
       for await (const c of req) { if ((size += c.length) > limit) return send(413, { error: 'the files are over 10 MB' }); chunks.push(c); }
       let query: unknown, approved: Approval | undefined, session: string | undefined, runAs = who, files: Upload[] | undefined;
@@ -376,20 +394,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
           session = from.session ?? from.id;
         }
         if (body?.files !== undefined) {
-          const bad = (error: string) => send(400, { error });
-          if (!Array.isArray(body.files) || body.files.length > UPLOAD_FILES) return bad(`send up to ${UPLOAD_FILES} files as [{"name": "...", "data": "<base64>"}]`);
-          files = [];
-          for (const f of body.files) {
-            // The name becomes a path in the upload folder, so it is one plain file name with a known type.
-            if (typeof f?.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$/.test(f.name) || !UPLOAD_TYPES.test(f.name) || typeof f.data !== 'string') {
-              return bad('each file needs a plain name of up to 100 characters ending in a document, spreadsheet, text or image type, and base64 data');
-            }
-            // Spaces and brackets become underscores, because small models leave paths unquoted in shell commands.
-            const name = f.name.replace(/[ ()]/g, '_');
-            if (files.some((g) => g.name === name)) return bad(`two files would both be saved as ${name}`);
-            files.push({ name, data: Buffer.from(f.data, 'base64') });
-          }
-          if (files.reduce((n, f) => n + f.data.length, 0) > UPLOAD_BYTES) return send(413, { error: 'the files are over 10 MB' });
+          const parsed = parseFiles(body.files);
+          if ('error' in parsed) return send(parsed.code, { error: parsed.error });
+          files = parsed.files;
         }
       }
       if (typeof query !== 'string' || !query.trim()) return send(400, { error: 'send {"query": "..."}' });

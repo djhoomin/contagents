@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Db } from './db.ts';
 import type { Event } from './events.ts';
-import type { Start } from './server.ts';
+import { BODY_LIMIT, parseFiles, type Start } from './server.ts';
 import type { Who } from './policy.ts';
 import { describe } from './ui.ts';
 
@@ -28,6 +28,8 @@ export const TOOL_LIST = [
     inputSchema: { type: 'object', properties: {
       query: { type: 'string', minLength: 1, maxLength: 16000, description: 'The task in plain words. Name folders or services when you know them.' },
       continue: { type: 'string', pattern: RUN_ID, description: 'The run_id of an earlier answered run of yours, for a follow-up.' },
+      files: { type: 'array', maxItems: 5, description: 'Files for this question, up to 5 and 10 MB in all. Only this conversation can read them, and they are removed a day after its last run.',
+        items: { type: 'object', properties: { name: { type: 'string', description: 'A plain file name such as report.pdf' }, data: { type: 'string', contentEncoding: 'base64' } }, required: ['name', 'data'], additionalProperties: false } },
     }, required: ['query'], additionalProperties: false },
     outputSchema: { type: 'object', $defs: { plan: PLAN }, properties: {
       run_id: { type: 'string' }, status: { enum: ['ok', 'needs_access', 'denied', 'insufficient_access', 'planner_failed', 'failed', 'busy'] },
@@ -59,7 +61,7 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, ctx: Contex
   if (!who) return reply(401, { error: 'invalid credential' }, { 'www-authenticate': 'Bearer' });
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const c of req) { if ((size += c.length) > 65_536) return reply(413, { error: 'body is over 64 KB' }, { connection: 'close' }); chunks.push(c); }
+  for await (const c of req) { if ((size += c.length) > BODY_LIMIT) return reply(413, { error: 'the body is too large, so send up to 10 MB of files' }, { connection: 'close' }); chunks.push(c); }
   let msg: any;
   try { msg = JSON.parse(Buffer.concat(chunks).toString()); } catch { return fail(null, new Fault(400, -32700, 'the body is not JSON')); }
   if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return fail(null, new Fault(400, -32600, 'send one JSON-RPC request'));
@@ -103,6 +105,7 @@ async function call(msg: any, who: Who, modern: boolean, req: IncomingMessage, r
     || (schema.required ?? []).some((k) => args[k] === undefined)
     || Object.entries(args).some(([k, v]: [string, any]) => {
       const p = schema.properties[k];
+      if (p.type === 'array') return !Array.isArray(v); // parseFiles checks the files themselves
       if (p.type === 'string') return typeof v !== 'string' || (p.pattern && !new RegExp(p.pattern).test(v)) || v.length < (p.minLength ?? 0) || v.length > (p.maxLength ?? Infinity);
       return !Number.isInteger(v) || v < p.minimum || v > p.maximum;
     });
@@ -130,6 +133,8 @@ async function call(msg: any, who: Who, modern: boolean, req: IncomingMessage, r
     return result(out, text, !['ok', 'running', 'approved', 'needs_access'].includes(row.status));
   }
 
+  const parsed = args.files === undefined ? undefined : parseFiles(args.files);
+  if (parsed && 'error' in parsed) throw new Fault(200, -32602, parsed.error);
   // run: stream progress over SSE when the client accepts it, and cancel the run when the stream closes.
   const sse = String(req.headers.accept ?? '').includes('text/event-stream');
   const token = msg.params?._meta?.progressToken;
@@ -161,7 +166,7 @@ async function call(msg: any, who: Who, modern: boolean, req: IncomingMessage, r
     else if (sse && opened && !res.destroyed) res.write(': keepalive\n\n');
   }, 30_000);
   let r: { code: number; body: Record<string, any> };
-  try { r = await ctx.start(who, args.query, gone.signal, emit, () => open(), undefined, await session(args.continue)); } finally { clearInterval(quiet); }
+  try { r = await ctx.start(who, args.query, gone.signal, emit, () => open(), undefined, await session(args.continue), parsed?.files); } finally { clearInterval(quiet); }
   const b = r.body, status = r.code === 429 ? 'busy' : String(b.status);
   const out: Record<string, any> = { status, ...(b.run_id && { run_id: b.run_id }), ...(b.answer !== undefined && { answer: b.answer }), ...(b.error && { error: b.error }), ...(b.missing && { missing: b.missing }),
     ...(b.plan && { access: b.plan }), ...(b.adds && { adds: b.adds }), ...(b.flow && { flow: b.flow }), ...(b.repeats_changes && { repeats_changes: true }),
