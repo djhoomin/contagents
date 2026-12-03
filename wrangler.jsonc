@@ -1,0 +1,7 @@
+// Deploys the public tour in site/ to Cloudflare with "npx wrangler deploy".
+{
+  "name": "contagents-tour",
+  "compatibility_date": "2026-11-29",
+  "assets": { "directory": "site" },
+  "routes": [{ "pattern": "contagents.djhuman.net", "custom_domain": true }]
+}
