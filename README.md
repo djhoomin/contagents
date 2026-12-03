@@ -179,7 +179,21 @@ claude mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "A
 
 The server offers three tools. `run` takes a query and an optional `continue`, and reports progress while it works. `get_run` and `list_runs` read the agent's own runs. There is no tool for approving access. When a run needs more, the agent gets the exact access and a link to that run in the dashboard, and only the owner can approve it there. An owner who signs in through a provider is named `<provider>:<sub>`, which `contagents login` prints. Their roles come from their groups, so the server checks the agent's roles against them only when they approve, and refuses an approval for access they do not hold themselves. The approved run still runs as the agent, with the agent's grants, and records who approved it. The owner sees the agent's runs in the dashboard and through the API, and the agent sees only its own.
 
-The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. Claude Desktop and claude.ai connect from outside this machine, so they need the server behind TLS, which comes with sign-in through an identity provider. The design is in [docs/design/mcp.md](docs/design/mcp.md).
+The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. The design is in [docs/design/mcp.md](docs/design/mcp.md).
+
+### Signing in from Claude
+
+claude.ai, Claude Desktop and Claude Code can also sign a person in through the identity provider instead of using an agent token. Mark the provider they should use with `"mcp": true`.
+
+```json
+"oidc": {
+  "keycloak": { "issuer": "https://id.example.com/realms/contagents", "clientId": "contagents", "mcp": true, "roles": { "analysts": ["analyst"] } }
+}
+```
+
+A request to `/mcp` without a token gets a 401 that points to `/.well-known/oauth-protected-resource/mcp`, which names that provider. The client signs the person in there and sends an access token whose audience is the MCP address, such as `https://contagents.example.com/mcp`. The server accepts a provider token at `/mcp` only with that audience, and the rest of the API refuses it, so Claude cannot use it to approve access. The person is named `<provider>:<subject>`, as in the dashboard, and their runs and approvals are the same ones they see there. Agent tokens keep working.
+
+claude.ai and Claude Desktop connect from Anthropic's cloud, so both the server and the provider need public https addresses (see [A public address for a team](#a-public-address-for-a-team)). Add the connector in Claude under Settings, Connectors, with the MCP address as its URL. Claude identifies itself with its published client ID document, `https://claude.ai/oauth/mcp-oauth-client-metadata`, so the provider must accept client ID documents (CIMD) and put the `resource` it is sent into the token's audience. `scripts/keycloak.sh` sets this up in Keycloak 26.8 with its experimental `cimd` and `resource-indicators` features, trusts client ID documents only from claude.ai, and allows only the address in `CONTAGENTS_MCP_URL` as a resource. I haven't set this up with Entra ID or Okta yet.
 
 ## Scheduled runs
 

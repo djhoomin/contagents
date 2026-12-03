@@ -250,10 +250,10 @@ export async function startServer(configFile: string, log: (line: string) => voi
   }
 
   // A JWT has two dots and a static token none. A bad JWT is just an invalid credential.
-  async function identify(token: string): Promise<Who | null> {
+  async function identify(token: string, resource?: string): Promise<Who | null> {
     const config = loadConfig(configFile);
     if (!claimedIssuer(token)) { const name = authenticate(config, token); return name ? { name } : null; }
-    try { return await verifyJwt(config.oidc, token); } catch (e) { if (e instanceof BadToken) return null; throw e; }
+    try { return await verifyJwt(config.oidc, token, resource); } catch (e) { if (e instanceof BadToken) return null; throw e; }
   }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -271,10 +271,18 @@ export async function startServer(configFile: string, log: (line: string) => voi
         res.writeHead(200, { 'content-type': page.type.startsWith('font/') ? page.type : `${page.type}; charset=utf-8`, ...PAGE_HEADERS });
         return res.end(page.body);
       }
+      // MCP clients find the provider to sign in with here (RFC 9728). The resource is the address the client used, which its token must name as audience.
+      const resource = `${local ? `http://${host}` : baseUrl(boot)}/mcp`, path = (req.url ?? '').split('?')[0];
+      const signIn = Object.values(loadConfig(configFile).oidc).find((o) => o.mcp);
+      if (req.method === 'GET' && (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp')) {
+        return signIn ? send(200, { resource, authorization_servers: [signIn.issuer], bearer_methods_supported: ['header'], resource_name: 'Contagents',
+          scopes_supported: (signIn.scopes ?? ['openid']).filter((x) => x !== 'offline_access') }) : send(404, { error: 'no provider is set up for MCP clients' });
+      }
       if (!ready) return send(503, { error: 'the server is still starting' });
-      if ((req.url ?? '').split('?')[0] === '/mcp') return await mcp(req, res, {
+      if (path === '/mcp') return await mcp(req, res, {
         base: baseUrl(boot), approvalMs: APPROVAL_MS, start, db,
-        authenticate: identify,
+        authenticate: (token) => identify(token, resource),
+        metadata: signIn && `${resource.slice(0, -4)}/.well-known/oauth-protected-resource/mcp`,
       });
       const url = new URL(req.url ?? '/', 'http://x'), redirect = `${local ? `http://127.0.0.1:${boot.port}` : baseUrl(boot)}/v1/login/callback`;
       // Sign-in needs no credential. GET /v1/login lists providers for the CLI and the page.

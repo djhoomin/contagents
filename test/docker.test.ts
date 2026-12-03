@@ -601,6 +601,26 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     assert.equal((await fetch('http://127.0.0.1:18787/v1/login/callback?state=forged&code=c1', { redirect: 'manual' })).headers.get('location'), '/#signin-failed');
     assert.equal(jwksHits, 1, 'the keys are fetched once and cached');
 
+    // MCP clients sign in through the marked provider, and their tokens name the MCP endpoint, so each kind of token works only where it belongs.
+    const metadata = 'http://127.0.0.1:18787/.well-known/oauth-protected-resource/mcp';
+    assert.equal((await fetch(metadata)).status, 404, 'no provider is marked for MCP yet');
+    config.oidc.kc.mcp = true;
+    save();
+    assert.deepEqual(await (await fetch(metadata)).json(), { resource: 'http://127.0.0.1:18787/mcp', authorization_servers: [iss], bearer_methods_supported: ['header'],
+      resource_name: 'Contagents', scopes_supported: ['openid'] });
+    const challenge = await fetch('http://127.0.0.1:18787/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.deepEqual([challenge.status, challenge.headers.get('www-authenticate')], [401, `Bearer resource_metadata="${metadata}"`]);
+    const forMcp = jwt({ groups: ['analysts'], aud: 'http://127.0.0.1:18787/mcp', azp: 'claude' });
+    assert.equal((await mcp('tools/list', {}, { token: forMcp })).status, 200);
+    assert.equal((await mcp('tools/list', {}, { token: jwt({ groups: ['analysts'], aud: ['http://127.0.0.1:18787/mcp', 'account'], azp: 'claude' }) })).status, 200, 'other audiences may come along');
+    assert.equal((await mcp('tools/list', {}, { token })).status, 401, 'a dashboard token is not for MCP');
+    assert.equal((await mcp('tools/list', {}, { token: jwt({ groups: ['analysts'], aud: 'https://elsewhere.example/mcp' }) })).status, 401);
+    assert.equal((await fetch('http://127.0.0.1:18787/v1/runs', { headers: { authorization: `Bearer ${forMcp}` } })).status, 401, 'an MCP client cannot use the REST API, so it cannot approve');
+    assert.equal((await mcp('tools/list')).status, 200, 'agent tokens keep working');
+    const named = (await runTool({ query: 'who am i' }, { token: forMcp })).last.result.structuredContent;
+    const seen = await (await fetch(`http://127.0.0.1:18787/v1/runs/${named.run_id}`, { headers: { authorization: `Bearer ${token}` } })).json() as any;
+    assert.equal(seen.principal, 'kc:alice', 'an MCP run is the same person as in the dashboard');
+
     // A person who signs in through the provider can own an agent, and can only approve access they hold.
     Object.assign(config.roles, { basic: { tools: ['read', 'bash'] } });
     Object.assign(config.oidc.kc.roles, { visitors: ['basic'] });

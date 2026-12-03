@@ -8,7 +8,8 @@
     {
       "username": "alice", "enabled": true, "email": "alice@example.test", "emailVerified": true, "firstName": "Alice", "lastName": "Test",
       "credentials": [{ "type": "password", "value": "d6_ZMj29EYr7Ztg_", "temporary": false }],
-      "groups": ["/analysts"]
+      "groups": ["/analysts"],
+      "realmRoles": ["default-roles-contagents"]
     }
   ],
   "clients": [

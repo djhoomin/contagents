@@ -45,6 +45,8 @@ export type Config = {
 };
 export type Oidc = {
   issuer: string; clientId: string; audience?: string; token?: 'id' | 'access'; scopes?: string[]; algorithms?: string[]; claim?: string;
+  // MCP clients such as Claude sign in with this provider. Only one provider may be marked, because Claude reads only the first one listed.
+  mcp?: boolean;
   roles: Record<string, string[]>;
   // The group whose members are admins. Members can give themselves any access, so name a small group.
   admin?: string;
@@ -166,13 +168,14 @@ export function loadConfig(file: string): Config {
   for (const [n, o] of Object.entries(c.oidc)) {
     const url = isObject(o) && typeof o.issuer === 'string' ? URL.parse(o.issuer) : null;
     must(url && (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.test(url.hostname))), `oidc ${n} needs an https issuer, or http on a loopback host for testing`);
-    must(keysAre(o, ['issuer', 'clientId', 'audience', 'token', 'scopes', 'algorithms', 'claim', 'roles', 'admin']) && typeof o.clientId === 'string' && !!o.clientId
-      && (o.admin === undefined || (typeof o.admin === 'string' && !!o.admin))
+    must(keysAre(o, ['issuer', 'clientId', 'audience', 'token', 'scopes', 'algorithms', 'claim', 'roles', 'admin', 'mcp']) && typeof o.clientId === 'string' && !!o.clientId
+      && (o.admin === undefined || (typeof o.admin === 'string' && !!o.admin)) && (o.mcp === undefined || typeof o.mcp === 'boolean')
       && (o.audience === undefined || typeof o.audience === 'string') && (o.token === undefined || ['id', 'access'].includes(o.token))
       && (o.scopes === undefined || strings(o.scopes)) && (o.claim === undefined || (typeof o.claim === 'string' && !!o.claim))
       && (o.algorithms === undefined || (strings(o.algorithms) && o.algorithms.every((a) => ALGORITHMS.includes(a)))), `oidc ${n} needs a clientId and valid optional fields`);
     must(isObject(o.roles) && Object.values(o.roles).every((r) => strings(r) && r.every((x) => has(c.roles, x))), `oidc ${n} maps a claim value to an unknown role`);
   }
+  must(Object.values(c.oidc).filter((o) => o.mcp).length <= 1, 'only one oidc provider can have mcp set to true');
   return c;
 }
 

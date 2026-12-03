@@ -23,7 +23,8 @@ export function claimedIssuer(jwt: string): string | null {
 }
 
 // Checks a JWT against known keys. It is synchronous and pure, so every fault can be tested without a network.
-export function checkJwt(jwt: string, o: Oidc, keys: Jwk[], now = Date.now() / 1000): Record<string, any> {
+// A token for the MCP endpoint names that endpoint as its audience instead, and its client is the MCP client, so azp is not checked.
+export function checkJwt(jwt: string, o: Oidc, keys: Jwk[], now = Date.now() / 1000, resource?: string): Record<string, any> {
   if (jwt.length > 8192) bad('the token is over 8 KB');
   const parts = jwt.split('.');
   if (parts.length !== 3 || !parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p))) bad('the token is not a JWT');
@@ -37,8 +38,8 @@ export function checkJwt(jwt: string, o: Oidc, keys: Jwk[], now = Date.now() / 1
   if (!ok) bad('the signature is wrong');
   if (claims.iss !== o.issuer) bad('the issuer is wrong');
   const aud = typeof claims.aud === 'string' ? [claims.aud] : Array.isArray(claims.aud) ? claims.aud : [];
-  if (!aud.includes(o.audience ?? o.clientId)) bad('the audience is wrong');
-  if (aud.length > 1 && claims.azp !== o.clientId) bad('a token with several audiences must name this client as azp');
+  if (!aud.includes(resource ?? o.audience ?? o.clientId)) bad('the audience is wrong');
+  if (!resource && aud.length > 1 && claims.azp !== o.clientId) bad('a token with several audiences must name this client as azp');
   if (typeof claims.exp !== 'number' || now > claims.exp + SKEW) bad('the token has expired');
   if (typeof claims.nbf === 'number' && claims.nbf > now + SKEW) bad('the token is not valid yet');
   if (typeof claims.iat === 'number' && claims.iat > now + SKEW) bad('the token was issued in the future');
@@ -96,11 +97,11 @@ async function keysFor(issuer: string, kid: unknown): Promise<Jwk[]> {
 }
 
 // Returns the caller for a JWT from a configured provider, or throws BadToken.
-export async function verifyJwt(oidc: Record<string, Oidc>, jwt: string): Promise<Who> {
+export async function verifyJwt(oidc: Record<string, Oidc>, jwt: string, resource?: string): Promise<Who> {
   const iss = claimedIssuer(jwt) ?? bad('the token is not a JWT');
   const [name, o] = Object.entries(oidc).find(([, x]) => x.issuer === iss) ?? bad('the token comes from an unknown issuer');
   const header = part(jwt.split('.')[0]);
-  const claims = checkJwt(jwt, o, await keysFor(o.issuer, header.kid));
+  const claims = checkJwt(jwt, o, await keysFor(o.issuer, header.kid), undefined, resource);
   return { name: `${name}:${claims.sub}`, oidc: { issuer: name, values: claimValues(claims, o) } };
 }
 
