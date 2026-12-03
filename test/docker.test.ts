@@ -89,7 +89,7 @@ before(async () => {
     providers: { fake: { api: 'openai-completions', upstream: `${host}/v1`, keyEnv: 'MODEL_KEY' } },
     packages: { jq: { manager: 'apt', spec: 'jq', description: 'JSON' }, tree: { manager: 'apt', spec: 'tree', description: 'tree' } },
     folders: Object.fromEntries(['ro', 'rw', 'hidden'].map((n) => [n, { path: join(root, n), description: n }])),
-    services: { svc: { description: 's', baseUrl: `${host}/svc`, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } } },
+    services: { svc: { description: 's', baseUrl: `${host}/svc`, plainHttp: true, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } } },
     roles: { r: { tools: ['read', 'bash'], packages: ['jq', 'tree'], folders: { ro: 'ro', rw: 'rw' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } } },
     principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] }, other: { tokenSha256: hashToken('tok2'), roles: ['r'] }, agent: { tokenSha256: hashToken('atok'), roles: ['r'], owner: 'me' } },
   };
@@ -170,6 +170,46 @@ test('services are limited to the plan and the secret stays in the broker', asyn
   serviceAuth = [];
   assert.match((await run()).answer, /HTTP 302/);
   assert.equal(serviceAuth.length, 1);
+});
+
+test('a new service secret restarts the broker and reaches the next run, and waits while a run is active', async () => {
+  config.principals.me.admin = true;
+  save();
+  const secret = async (value: string) => {
+    const r = await fetch('http://127.0.0.1:18787/v1/admin/services/svc/secret', { method: 'PUT', headers: { authorization: 'Bearer tok' }, body: JSON.stringify({ secret: value }) });
+    return { code: r.status, ...(await r.json() as any) };
+  };
+  const broker = () => dk('inspect', '-f', '{{.Id}} {{.State.StartedAt}}', `${PREFIX}-broker`);
+  try {
+    const before = broker();
+    assert.deepEqual(await secret('rotated-key'), { code: 200, broker: 'The broker restarted.' });
+    assert.notEqual(broker(), before, 'the broker restarted');
+    plan = P({ tools: [], services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } });
+    calls = [{ name: 'service_request', args: { service: 'svc', method: 'GET', path: '/ok/sub' } }];
+    serviceAuth = [];
+    const r = await run();
+    assert.equal(r.code, 200, JSON.stringify(r));
+    assert.deepEqual(serviceAuth, ['GET /svc/ok/sub Bearer rotated-key'], 'the next run uses the new secret');
+
+    // During a run the secret is saved, and the broker keeps running until someone applies it later.
+    [plan, calls, hang] = [P(), [], true];
+    const gone = new AbortController();
+    const busy = run(undefined, 'tok', gone.signal).catch(() => 'aborted');
+    await eventually(() => dk('ps', '-q', '--filter', 'label=contagents.run=test').trim() !== '', 'the run did not start');
+    const during = broker();
+    const refused = await secret('real-service-key');
+    assert.deepEqual([refused.code, refused.broker], [200, '1 run is active, so restart the broker when they finish']);
+    assert.equal(broker(), during, 'the broker was not restarted during the run');
+    gone.abort();
+    await busy;
+    hang = false;
+    await eventually(() => leftovers() === '', 'the run left containers behind');
+  } finally {
+    hang = false;
+    for (let i = 0; i < 20 && (await secret('real-service-key')).broker !== 'The broker restarted.'; i++) await new Promise((ok) => setTimeout(ok, 500));
+    delete config.principals.me.admin;
+    save();
+  }
 });
 
 test('an escalating, insufficient or malformed plan never starts an agent', async () => {

@@ -26,6 +26,15 @@ test('a service is added, checked, edited and removed only when no role uses it'
   }
   const local = await call('PUT', '/v1/admin/services/local', { service: { description: 'L', baseUrl: 'http://127.0.0.1:9000' }, version: await v() });
   assert.equal(local.code, 200, JSON.stringify(local.body));
+  const host = await call('PUT', '/v1/admin/services/host', { service: { description: 'H', baseUrl: 'http://host.docker.internal:9000' }, version: await v() });
+  assert.equal(host.code, 200, 'the broker reaches this machine as host.docker.internal');
+  // Saving the whole config gets the same rule, and only an explicit flag in the file lets plain http leave this machine.
+  const plain = structuredClone(file());
+  plain.services.local.baseUrl = 'http://192.168.1.20:9000';
+  const refused = await call('PUT', '/v1/admin/config', { config: plain, version: await v() });
+  assert.deepEqual([refused.code, /plain http to 192\.168\.1\.20:9000.*plainHttp/.test(refused.body.error)], [400, true], JSON.stringify(refused.body));
+  plain.services.local.plainHttp = true;
+  assert.equal((await call('PUT', '/v1/admin/config', { config: plain, version: await v() })).code, 200);
   const added = await call('PUT', '/v1/admin/services/api', { service: api, version: await v() });
   assert.equal(added.code, 200, JSON.stringify(added.body));
   assert.equal(added.body.broker, 'Restart the server to apply.', 'without the server hook the page says to restart');

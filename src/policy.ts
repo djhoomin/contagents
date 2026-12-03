@@ -16,6 +16,8 @@ export type Service = {
   description: string; baseUrl: string; headers?: Record<string, string>;
   auth?: { header: string; prefix?: string; secretEnv: string };
   external?: boolean;
+  // Allows plain http to a host that is not this machine, such as the host's own address under rootless Docker. The secret then crosses that network unencrypted.
+  plainHttp?: boolean;
 };
 export type Grants = {
   tools: string[]; packages: string[]; folders: Record<string, Mode>; services: Record<string, ServiceRule[]>;
@@ -126,6 +128,9 @@ export function loadConfig(file: string): Config {
   }
   for (const [n, s] of Object.entries(c.services)) {
     must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
+    must(s.plainHttp === undefined || typeof s.plainHttp === 'boolean', `service ${n} has a plainHttp flag that is not true or false`);
+    must(s.plainHttp === true || safeServiceUrl(s.baseUrl),
+      `service ${n} sends its requests over plain http to ${URL.parse(s.baseUrl)?.host}. Use https, or set "plainHttp": true on the service if that host is this machine or a network you trust`);
     must(s.external === undefined || typeof s.external === 'boolean', `service ${n} has an external flag that is not true or false`);
   }
   must(!has(c.folders, 'upload'), 'the folder name "upload" is kept for files people upload with a question');
@@ -182,6 +187,8 @@ export function loadConfig(file: string): Config {
 // The address links point at, which is the public one when there is one.
 export const baseUrl = (c: Config) => (c.publicUrl ? new URL(c.publicUrl).origin : `http://127.0.0.1:${c.port}`);
 export const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/;
+// https anywhere, or http to this machine, which the broker container reaches as host.docker.internal.
+export const safeServiceUrl = (url: string) => { const u = URL.parse(url); return u?.protocol === 'https:' || (u?.protocol === 'http:' && (LOOPBACK.test(u.hostname) || u.hostname === 'host.docker.internal')); };
 export const ALGORITHMS = ['RS256', 'ES256', 'EdDSA'];
 
 // Static principals keep their configured roles. An OIDC caller gets the roles its claim values map to in the current config, so removing a mapping denies the next run.
