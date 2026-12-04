@@ -8,6 +8,7 @@ import { parseCron } from './schedule.ts';
 import type { Telemetry } from './telemetry.ts';
 
 export type Mode = 'ro' | 'rw';
+export const expandHome = (path: string) => path.replace(/^~(?=\/)/, homedir());
 // reads lists file extensions the package can open, so a plan that forgets it can be completed in code.
 export type Package = { manager: 'apt' | 'pip' | 'npm'; spec: string; description: string; reads?: string[] };
 export type Provider = { api: 'anthropic-messages' | 'openai-completions'; upstream: string; keyEnv?: string };
@@ -139,7 +140,7 @@ export function loadConfig(file: string): Config {
   // A symlink or a writable parent could redirect a mount, so both are refused.
   const seen: [string, string][] = [['the config folder', realpathSync(dirname(resolve(file)))]];
   for (const [n, f] of Object.entries(c.folders)) {
-    if (typeof f.path === 'string') f.path = f.path.replace(/^~(?=\/)/, homedir());
+    if (typeof f.path === 'string') f.path = expandHome(f.path);
     must(typeof f.path === 'string' && isAbsolute(f.path) && !/[,"\n]/.test(f.path), `folder ${n} needs an absolute path with no comma or quote`);
     must(existsSync(f.path), `folder ${n} does not exist at ${f.path}. Create it or change its path`);
     must(realpathSync(f.path) === f.path && statSync(f.path).isDirectory(), `folder ${n} must be a real directory with no symlinks in its path`);
