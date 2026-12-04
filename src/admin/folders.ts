@@ -2,7 +2,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { change, type Route } from '../admin.ts';
-import { ConfigError, TOOLS, folderOf } from '../policy.ts';
+import { ConfigError, TOOLS, expandHome, folderOf } from '../policy.ts';
 import { under } from '../token.ts';
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
@@ -18,13 +18,15 @@ export const usersOfRole = (raw: any, role: string) => [
 ];
 
 // The config folder holds the state, secrets and tokens, so no folder may be inside it or contain it.
-function checkPath(path: unknown, configFile: string): string {
+// A path may start with ~/ as in the file, and it is stored as written.
+function checkPath(written: unknown, configFile: string): string {
+  const path = typeof written === 'string' ? expandHome(written) : written;
   if (typeof path !== 'string' || !isAbsolute(path)) throw new ConfigError('the path must be absolute');
   if (!existsSync(path)) throw new ConfigError(`nothing exists at ${path}`);
   if (!statSync(path).isDirectory()) throw new ConfigError(`${path} is not a folder`);
   const real = realpathSync(path), home = realpathSync(dirname(resolve(configFile)));
   if (under(real, home) || under(home, real)) throw new ConfigError(`${path} overlaps the folder that holds the config, state and secrets`);
-  return path;
+  return written as string;
 }
 
 export const route: Route = (ctx) => {

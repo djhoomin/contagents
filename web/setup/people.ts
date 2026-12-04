@@ -51,7 +51,7 @@
             el('td', {}, p.owner ?? ''),
             el('td', {}, p.admin ? 'Yes (config file)' : ''),
             el('td', { class: 'actions' },
-              el('button', { type: 'button', class: 'secondary', onclick: () => form.replaceChildren(editor(n)) }, 'Edit'),
+              el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); form.replaceChildren(editor(n)); } }, 'Edit'),
               el('button', { type: 'button', class: 'secondary', onclick: () => {
                 if (confirm(`Replace the token of ${n}? The old one stops working now.`)) void act(`/v1/admin/principals/${encodeURIComponent(n)}/token`, 'POST');
               } }, 'New token'),
@@ -97,7 +97,7 @@
           el('div', {}, el('label', { for: 'people-kind' }, 'Kind'), kind),
           el('fieldset', {}, el('legend', {}, 'Roles'), boxes.length ? boxes.map((b) => el('label', { class: 'check' }, b, b.value)) : el('p', { class: 'hint' }, 'No roles.')),
           ownerRow, problem,
-          el('div', {}, submit, name === undefined ? null : el('button', { type: 'button', class: 'secondary', onclick: () => form.replaceChildren(editor()) }, 'Cancel')));
+          el('div', {}, submit, name === undefined ? null : el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); form.replaceChildren(editor()); } }, 'Cancel')));
         f.addEventListener('submit', async (e) => {
           e.preventDefault();
           const o = kind.value === 'agent' ? owner.value.trim() : undefined;

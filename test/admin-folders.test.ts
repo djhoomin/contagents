@@ -1,8 +1,8 @@
 // The folders and roles routes, called directly with a temporary config.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setup } from './admin-helper.ts';
 
@@ -23,6 +23,13 @@ test('folders are added, described and removed, and bad paths are refused', asyn
   const missing = await put(join(data, 'nope'), 'other');
   assert.deepEqual([missing.code, /nothing exists/.test(missing.body.error)], [400, true]);
   assert.match((await put('relative/path', 'other')).body.error, /absolute/);
+  const mine = mkdtempSync(join(homedir(), '.cta-folder-'));
+  try {
+    const written = `~/${basename(mine)}`;
+    assert.equal((await put(written, 'home')).code, 200, 'a path under the home folder can be written as in the file');
+    assert.equal(file().folders.home.path, written);
+    assert.equal((await call('DELETE', '/v1/admin/folders/home', { version: await version(call) })).code, 200);
+  } finally { rmSync(mine, { recursive: true }); }
   writeFileSync(join(data, 'f.txt'), 'x');
   assert.match((await put(join(data, 'f.txt'), 'other')).body.error, /is not a folder/);
   mkdirSync(join(dir, 'state'));

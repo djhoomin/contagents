@@ -39,6 +39,7 @@
       let cur: Loaded = await getConfig();
       const table = el('div');
       const name = input({ required: '', pattern: '[a-z0-9][a-z0-9_\\-]{0,40}' }), path = input({ required: '', placeholder: '/srv/data/reports' }), desc = input();
+      const cancel = el('button', { type: 'button', class: 'secondary', hidden: '', onclick: () => { clearNotice(box); name.value = path.value = desc.value = ''; cancel.hidden = true; } }, 'Cancel');
       const draw = async () => {
         cur = await getConfig();
         const folders = Object.entries<any>(cur.config.folders ?? {});
@@ -47,7 +48,7 @@
           el('tbody', {}, folders.map(([n, f]) => el('tr', {},
             el('td', {}, n), el('td', { class: 'mono' }, String(f.path ?? '')), el('td', {}, String(f.description ?? '')), el('td', {}, usedBy(rolesUsingFolder(cur.config, n))),
             el('td', { class: 'actions' },
-              el('button', { type: 'button', class: 'secondary', onclick: () => { name.value = n; path.value = String(f.path ?? ''); desc.value = String(f.description ?? ''); desc.focus(); } }, 'Edit'),
+              el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); name.value = n; path.value = String(f.path ?? ''); desc.value = String(f.description ?? ''); cancel.hidden = false; desc.focus(); } }, 'Edit'),
               el('button', { type: 'button', class: 'secondary', onclick: () => {
                 if (confirm(`Remove folder ${n}?`)) void send(box, `/v1/admin/folders/${encodeURIComponent(n)}`, 'DELETE', { version: cur.version }, draw, `Removed ${n}.`);
               } }, 'Remove'))))))
@@ -56,7 +57,7 @@
       const form = el('form', { class: 'setup-form', onsubmit: (e: Event) => {
         e.preventDefault();
         void send(box, `/v1/admin/folders/${encodeURIComponent(name.value)}`, 'PUT', { version: cur.version, path: path.value, description: desc.value }, draw, `Saved ${name.value}.`);
-      } }, el('label', {}, 'Name', name), el('label', {}, 'Path on the server', path), el('label', {}, 'Description', desc), el('div', {}, el('button', { type: 'submit' }, 'Save folder')));
+      } }, el('label', {}, 'Name', name), el('label', {}, 'Path on the server', path), el('label', {}, 'Description', desc), el('div', {}, el('button', { type: 'submit' }, 'Save folder'), ' ', cancel));
       box.append(table, el('h2', {}, 'Add or edit a folder'), form);
       await draw();
     },
@@ -119,11 +120,11 @@
             el('td', {}, Object.entries<any>(r?.folders ?? {}).map(([f, m]) => `${f} (${m})`).join(', ')),
             el('td', {}, usedBy(usersOfRole(cur.config, n))),
             el('td', { class: 'actions' },
-              el('button', { type: 'button', class: 'secondary', onclick: () => edit(n) }, 'Edit'),
+              el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); edit(n); } }, 'Edit'),
               el('button', { type: 'button', class: 'secondary', onclick: () => {
                 if (confirm(`Remove role ${n}?`)) void send(box, `/v1/admin/roles/${encodeURIComponent(n)}`, 'DELETE', { version: cur.version }, async () => { await draw(); edit(''); }, `Removed ${n}.`);
               } }, 'Remove'))))),
-          ), el('button', { type: 'button', class: 'secondary', onclick: () => edit('') }, 'New role'));
+          ), el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); edit(''); } }, 'New role'));
       };
       box.append(table, editor);
       await draw();

@@ -199,6 +199,8 @@ function notify(box: HTMLElement, text: string, error = false): void {
   p.className = `form-status ${error ? 'error' : 'ok-text'}`;
   p.textContent = text;
 }
+// A message belongs to the form it came from, so opening or closing a form clears it.
+function clearNotice(box: HTMLElement): void { box.querySelector(':scope > .form-status')?.remove(); }
 
 // The hash picks the view: #setup/<page> shows a setup page, and anything else shows the runs.
 function route(): void {
