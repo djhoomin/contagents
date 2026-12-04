@@ -67,7 +67,7 @@ contagents run "What is in my data folder?"
 
 To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and put `GITHUB_TOKEN=...` in `secrets.env` with no quotes.
 
-Role, principal, folder and package changes apply to the next request. Provider, service, model, secret and limit changes need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
+Role, principal, folder and package changes apply to the next request. Services and secrets saved on the Services page apply to the next run, because saving restarts the broker. When runs are active, the secret is saved and the page asks you to save it again once they finish. Provider, model and limit changes, and services or secrets edited in the files, need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
 
 ## Running in the background
 

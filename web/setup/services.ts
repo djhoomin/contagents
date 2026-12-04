@@ -22,8 +22,11 @@
       await show(box, [done, r.body.broker].filter(Boolean).join(' '), false, open);
     };
 
+    // A message belongs to the form it came from, so opening or closing a form clears it.
+    const clear = () => box.querySelector(':scope > .form-status')?.remove();
     const edit = (name: string | null): void => {
       open = name ?? undefined;
+      clear();
       const s = name ? services[name] : {};
       const input = (value = '', extra: Record<string, string> = {}) => { const i = el('input', { type: 'text', ...extra }) as HTMLInputElement; i.value = value; return i; };
       const nameIn = input(name ?? '', { required: '', pattern: '[a-z0-9][a-z0-9_\\-]{0,40}', ...(name && { readonly: '' }) });
@@ -45,7 +48,7 @@
           open = undefined;
           await after(await adminCall(path(name), 'DELETE', { version }), 'Removed.');
         } }, 'Remove') : null, ' ',
-        el('button', { type: 'button', class: 'secondary', onclick: () => { open = undefined; detail.replaceChildren(); } }, 'Cancel')));
+        el('button', { type: 'button', class: 'secondary', onclick: () => { open = undefined; clear(); detail.replaceChildren(); } }, 'Cancel')));
       detail.replaceChildren(el('h3', {}, name ?? 'New service'), form);
       if (!name) return;
 
