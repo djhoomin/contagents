@@ -62,6 +62,7 @@ async function run(query = `go ${++queries}`, token = 'tok', signal?: AbortSigna
 }
 const bash = (command: string) => ({ name: 'bash', args: { command } });
 const P = (o: object = {}) => ({ tools: ['bash'], packages: [], folders: {}, services: {}, ...o });
+// The server counts a run as active until its own cleanup is done, which can be after the containers are gone.
 const leftovers = () => ['ps -a', 'network ls', 'volume ls'].map((c) => tryDk(...c.split(' '), '-q', '--filter', 'label=contagents.run=test')).join('');
 async function eventually(f: () => boolean, message: string) {
   for (let i = 0; i < 60; i++) { if (f()) return; await new Promise((r) => setTimeout(r, 500)); }
@@ -203,7 +204,7 @@ test('a new service secret restarts the broker and reaches the next run, and wai
     gone.abort();
     await busy;
     hang = false;
-    await eventually(() => leftovers() === '', 'the run left containers behind');
+    await eventually(() => leftovers() === '' && app.active === 0, 'the run left containers behind');
   } finally {
     hang = false;
     for (let i = 0; i < 20 && (await secret('real-service-key')).broker !== 'The broker restarted.'; i++) await new Promise((ok) => setTimeout(ok, 500));
@@ -827,7 +828,7 @@ test('closing an MCP stream cancels the run and removes its container', async ()
   await new Promise((r) => setTimeout(r, 1500));
   gone.abort();
   assert.equal(await call, 'aborted');
-  await eventually(() => leftovers() === '', 'the run was not cleaned up');
+  await eventually(() => leftovers() === '' && app.active === 0, 'the run was not cleaned up');
   hang = false;
 });
 
@@ -851,7 +852,7 @@ test('the concurrency cap and a disconnect are handled cleanly', async () => {
   assert.equal((await run('3')).code, 429);
   gone.abort();
   assert.deepEqual(await Promise.all(runs), ['aborted', 'aborted']);
-  await eventually(() => leftovers() === '', 'containers or networks were left behind');
+  await eventually(() => leftovers() === '' && app.active === 0, 'containers or networks were left behind');
   hang = false;
 });
 

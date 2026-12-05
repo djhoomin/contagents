@@ -456,6 +456,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   }
   return {
     port: boot.port, db, images, runner, tick,
+    get active() { return active; },
     async stop() {
       clearInterval(daily);
       clearInterval(minutely);
