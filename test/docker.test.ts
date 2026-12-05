@@ -908,7 +908,8 @@ test('startup removes unreachable and unused images and keeps the rest', { timeo
 
 test('the broker returns with the same key after it is killed', async () => {
   const pid = dk('inspect', '-f', '{{.State.Pid}}', `${PREFIX}-broker`);
-  dk('exec', `${PREFIX}-broker`, 'node', '-e', 'process.kill(1, "SIGTERM"); process.kill(7, "SIGKILL")');
+  // The exec often dies with the container it stops, so only the restart below is checked.
+  tryDk('exec', `${PREFIX}-broker`, 'node', '-e', 'process.kill(1, "SIGTERM"); process.kill(7, "SIGKILL")');
   await eventually(() => { const p = tryDk('inspect', '-f', '{{.State.Pid}}', `${PREFIX}-broker`); return p !== '0' && p !== pid; }, 'the broker did not restart');
   await eventually(() => (tryDk('logs', `${PREFIX}-broker`).match(/broker ready/g) ?? []).length >= 2, 'the broker is not ready');
   plan = P();
