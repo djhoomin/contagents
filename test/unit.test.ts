@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, sign as signWith, type KeyObject } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import { createServer } from 'node:http';
@@ -19,6 +19,7 @@ import { ConfigError, Denied, NeedsAccess, additions, authenticate, baseUrl, che
 import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 import { due, matches, parseCron } from '../src/schedule.ts';
+import { lockInstance } from '../src/server.ts';
 
 const grants: Grants = {
   tools: ['read'], packages: ['jq'], folders: { data: 'ro', out: 'rw' },
@@ -433,4 +434,16 @@ test('cron times match the right minutes and a missed time counts once', () => {
   const sunday = at('2026-11-29T12:00:00').getTime(), thursday = at('2026-12-03T12:00:00').getTime();
   assert.ok(due(monday9, sunday, thursday), 'a Monday missed while the server was down is due');
   assert.ok(!due(monday9, at('2026-11-30T09:00:00').getTime(), thursday), 'a time already started is not due again');
+});
+
+test('an instance name is locked to one server, and a lock left by a crash is taken over', () => {
+  const name = `unit-${process.pid}`, file = join(homedir(), '.contagents', 'locks', `${name}.pid`);
+  const unlock = lockInstance(name, 'config.json');
+  assert.throws(() => lockInstance(name, 'config.json'), new RegExp(`process ${process.pid}\\) is already running as instance "${name}"`));
+  unlock();
+  assert.ok(!existsSync(file));
+  // A process number far above any real one stands in for a server that crashed.
+  writeFileSync(file, '99999999');
+  lockInstance(name, 'config.json')();
+  assert.ok(!existsSync(file));
 });

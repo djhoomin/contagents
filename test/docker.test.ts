@@ -4,7 +4,7 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Script } from 'node:vm';
 import { after, before, test } from 'node:test';
 import { hashToken } from '../src/policy.ts';
@@ -859,6 +859,11 @@ test('the concurrency cap and a disconnect are handled cleanly', async () => {
 test('a second server is refused and leaves the first one working', async () => {
   const broker = dk('inspect', '-f', '{{.Id}}', `${PREFIX}-broker`);
   await assert.rejects(startServer(file), /Port 18787 is already in use/);
+  // Another port with the same instance name is refused before it touches Docker.
+  const other = join(dirname(file), 'other', 'config.json');
+  mkdirSync(dirname(other), { recursive: true });
+  writeFileSync(other, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), port: 18788, registryPort: 15056 }));
+  await assert.rejects(startServer(other), /already running as instance "test"/);
   assert.equal(dk('inspect', '-f', '{{.Id}}', `${PREFIX}-broker`), broker);
   plan = P();
   calls = [bash('echo still here')];
