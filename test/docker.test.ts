@@ -70,7 +70,7 @@ async function eventually(f: () => boolean, message: string) {
 }
 const wipe = () => {
   tryDk('rm', '-f', `${PREFIX}-registry`, `${PREFIX}-broker`);
-  tryDk('volume', 'rm', `${PREFIX}-registry`);
+  tryDk('volume', 'rm', `${PREFIX}-registry`, `${PREFIX}-broker-keys`);
   for (const i of tryDk('images', '-q', '127.0.0.1:15055/contagents').split('\n').filter(Boolean)) tryDk('rmi', '-f', i);
   for (const t of tryDk('images', '--format', '{{.Tag}}', 'contagents-base-test').split('\n').filter(Boolean)) tryDk('rmi', `contagents-base-test:${t}`);
   tryDk('network', 'rm', `${PREFIX}-egress`);
@@ -541,12 +541,10 @@ test('a subfolder plan mounts only that subfolder and cannot follow a symlink ou
   rmSync(join(root, 'ro/sub'), { recursive: true });
 });
 
-test('the broker receives only the secrets that providers and services name', () => {
-  const env = dk('inspect', '-f', '{{json .Config.Env}}', `${PREFIX}-broker`);
-  assert.match(env, /MODEL_KEY=real-model-key/);
-  assert.match(env, /SVC_KEY=real-service-key/);
-  assert.ok(!env.includes('UNUSED_KEY'), env);
-  assert.ok(!tryDk('inspect', '-f', '{{json .Args}}', `${PREFIX}-broker`).includes('real-'));
+test('the broker receives only the secrets that providers and services name, and docker inspect shows none', () => {
+  const keys = JSON.parse(dk('exec', `${PREFIX}-broker`, 'cat', '/keys/keys.json'));
+  assert.deepEqual([keys.MODEL_KEY, keys.SVC_KEY, 'UNUSED_KEY' in keys], ['real-model-key', 'real-service-key', false]);
+  for (const what of [`${PREFIX}-broker`, `${PREFIX}-broker-keys`]) assert.ok(!/real-|CTA_HMAC/.test(dk('inspect', what)), `docker inspect ${what} shows a key`);
 });
 
 test('a pinned tool loads by hash and an edited file is refused', async () => {

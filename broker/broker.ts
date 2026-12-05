@@ -4,7 +4,9 @@ import { verify } from '../src/token.ts';
 import { allowedService, badModelRequest } from './check.ts';
 
 const { providers, services } = JSON.parse(readFileSync('/config/broker.json', 'utf8'));
-const secret = process.env.CTA_HMAC!;
+// The server writes the keys to a volume when it starts the broker, so they stay out of its environment.
+const keys: Record<string, string> = JSON.parse(readFileSync('/keys/keys.json', 'utf8'));
+const secret = keys.CTA_HMAC;
 if (!secret) throw new Error('CTA_HMAC is required');
 const MAX_REQUESTS = 200, MAX_BODY = 20 << 20, MAX_SERVICE = 5 << 20, MAX_MODEL = 50 << 20;
 const used = new Map<string, { n: number; exp: number }>();
@@ -46,8 +48,8 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     base = p.upstream;
     for (const h of ['anthropic-version', 'anthropic-beta']) if (req.headers[h]) headers[h] = String(req.headers[h]);
     if (p.keyEnv) {
-      const key = process.env[p.keyEnv];
-      if (!key) return refuse(502, `${p.keyEnv} is not set in secrets.env`);
+      const key = own(keys, p.keyEnv);
+      if (!key) return refuse(502, `${p.keyEnv} is not set`);
       if (p.api === 'anthropic-messages') headers['x-api-key'] = key; else headers.authorization = `Bearer ${key}`;
     }
   } else {
@@ -56,8 +58,8 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     base = s.baseUrl;
     Object.assign(headers, s.headers);
     if (s.auth) {
-      const key = process.env[s.auth.secretEnv];
-      if (!key) return refuse(502, `${s.auth.secretEnv} is not set in secrets.env`);
+      const key = own(keys, s.auth.secretEnv);
+      if (!key) return refuse(502, `${s.auth.secretEnv} is not set`);
       headers[s.auth.header] = (s.auth.prefix ?? '') + key;
     }
   }

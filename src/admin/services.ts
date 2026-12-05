@@ -1,9 +1,9 @@
-// Routes for the services page. A service's secret is written to secrets.env next to the config and never sent back,
-// so the page learns only whether each secret is set and when the file last changed.
-import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+// Routes for the services page. A service's secret is written to the configured secret store and never sent back,
+// so the page learns only whether each secret is set, where new ones go, and when secrets.env last changed.
+import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { change, readRaw, type Ctx, type Route } from '../admin.ts';
-import { secretNames } from '../home.ts';
+import { secretSource, writeSecret } from '../secrets.ts';
 import { ConfigError, safeServiceUrl } from '../policy.ts';
 
 const bad = (error: string) => ({ code: 400, body: { error } });
@@ -27,15 +27,6 @@ export function serviceError(s: any): string | null {
 }
 
 // Replaces one KEY=value line and keeps every other line. The file is written whole and renamed, so a reader never sees half of it.
-function writeSecret(file: string, key: string, value: string) {
-  const lines = existsSync(file) ? readFileSync(file, 'utf8').split('\n') : [];
-  const kept = lines.filter((l) => !l.startsWith(`${key}=`));
-  while (kept.length && kept[kept.length - 1] === '') kept.pop();
-  const tmp = `${file}.new`;
-  writeFileSync(tmp, [...kept, `${key}=${value}`, ''].join('\n'), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
 
 // The broker reads services and secrets only when it starts, so a change restarts it through the server's hook.
 async function apply(ctx: Ctx): Promise<string> {
@@ -48,9 +39,9 @@ async function apply(ctx: Ctx): Promise<string> {
 
 export const route: Route = async (ctx) => {
   if (ctx.path === '/v1/admin/services' && ctx.method === 'GET') {
-    const { raw } = readRaw(ctx.configFile), file = secretsFile(ctx), names = secretNames(file);
-    const secrets = Object.fromEntries(Object.entries<any>(raw.services ?? {}).map(([n, s]) => [n, typeof s?.auth?.secretEnv === 'string' && names.has(s.auth.secretEnv)]));
-    return { code: 200, body: { secrets, secretsChanged: existsSync(file) ? statSync(file).mtimeMs : null } };
+    const { raw } = readRaw(ctx.configFile), file = secretsFile(ctx);
+    const secrets = Object.fromEntries(Object.entries<any>(raw.services ?? {}).map(([n, s]) => [n, typeof s?.auth?.secretEnv === 'string' && !!secretSource(dirname(file), raw.instance ?? 'main', s.auth.secretEnv)]));
+    return { code: 200, body: { secrets, store: raw.secretStore ?? 'file', secretsChanged: existsSync(file) ? statSync(file).mtimeMs : null } };
   }
   const m = /^\/v1\/admin\/services\/([^/]+)(?:\/(secret|rules))?$/.exec(ctx.path);
   if (!m) return undefined;
@@ -81,12 +72,12 @@ export const route: Route = async (ctx) => {
     return { code: 200, body: { version: r.version, broker: await apply(ctx) } };
   }
   if (part === 'secret' && ctx.method === 'PUT') {
-    const services = readRaw(ctx.configFile).raw.services ?? {}, service = Object.hasOwn(services, name) ? services[name] : undefined;
+    const { raw } = readRaw(ctx.configFile), services = raw.services ?? {}, service = Object.hasOwn(services, name) ? services[name] : undefined;
     const key = service?.auth?.secretEnv;
     if (typeof key !== 'string' || serviceError(service)) return bad(`service ${name} has no valid auth with a secret name`);
     // The value never appears in a reply, a log line or the change record, so the errors describe it without quoting it.
     if (typeof body.secret !== 'string' || !/^\S[^\r\n\0]{0,8191}$/.test(body.secret)) return bad('the secret must be one line of up to 8192 characters that does not start with a space');
-    writeSecret(secretsFile(ctx), key, body.secret);
+    writeSecret(dirname(ctx.configFile), raw.instance ?? 'main', raw.secretStore ?? 'file', key, body.secret);
     ctx.db.prepare('INSERT INTO config_changes (at, principal, note, changes) VALUES (?, ?, ?, ?)').run(Date.now(), ctx.who.name, `set the secret for ${name}`, '[]');
     return { code: 200, body: { broker: await apply(ctx) } };
   }

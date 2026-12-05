@@ -12,6 +12,7 @@ import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, type Con
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
+import { readSecret } from './secrets.ts';
 import { mcp } from './mcp.ts';
 import { handleAdmin } from './admin.ts';
 import { health } from './admin/health.ts';
@@ -87,7 +88,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   // Strict mode keeps a function declared inside a page's block private to it, where a classic script would make it global.
   pages.set('/setup.js', { type: 'text/javascript', body: `'use strict';\n${setupFiles('.ts').map((t) => stripTypeScriptTypes(t)).join('\n')}` });
   pages.set('/setup.css', { type: 'text/css', body: setupFiles('.css').join('\n') });
-  const telemetry = boot.telemetry && exporter(boot.telemetry, join(dir, 'secrets.env'));
+  const telemetry = boot.telemetry && exporter(boot.telemetry, (n) => readSecret(dir, boot.instance, n));
   let active = 0, ready = false;
   const uploads = join(dir, 'state', 'uploads');
   const uploadDir = (conversation: string) => join(uploads, conversation);
@@ -360,7 +361,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
           restartBroker: async (): Promise<string | null> => {
             if (active) return `${active} ${active === 1 ? 'run is' : 'runs are'} active, so restart the broker when they finish`;
             ready = false;
-            try { await runner.restartBroker(loadConfig(configFile), join(dir, 'state'), existsSync(join(dir, 'secrets.env')) ? join(dir, 'secrets.env') : null); } finally { ready = true; }
+            try { await runner.restartBroker(loadConfig(configFile), join(dir, 'state'), dir); } finally { ready = true; }
             return null;
           },
         } });
@@ -456,8 +457,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
     log('Preparing the base image. The first time takes a few minutes.');
     await images.ensureBase();
     log('Starting the broker and the image store.');
-    const secrets = join(dir, 'secrets.env');
-    await runner.start(join(dir, 'state'), existsSync(secrets) ? secrets : null);
+    await runner.start(join(dir, 'state'), dir);
     try {
       const removed = await images.cleanup(() => runner.collectGarbage());
       if (removed) log(`Removed ${removed} unused ${removed === 1 ? 'image' : 'images'} from the cold store.`);
