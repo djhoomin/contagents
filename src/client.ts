@@ -7,17 +7,23 @@ import { apiUrl, readToken } from './home.ts';
 import { savedToken } from './login.ts';
 import { Progress, access, clean, describe, secs, usage } from './ui.ts';
 
-const HINTS: Record<number, string> = {
-  401: 'The token was not accepted. Run "contagents login", run "contagents setup" or set CONTAGENTS_TOKEN.',
-  429: 'Too many runs are active. Try again when one finishes.',
+// A refused credential is named, because a saved sign-in wins over the token file and is easy to forget.
+let used: 'env' | 'login' | 'file' = 'file';
+const UNACCEPTED = {
+  env: 'The token in CONTAGENTS_TOKEN was not accepted. Fix it, or unset it to use your sign-in or the token file.',
+  login: 'Your saved sign-in was not accepted. Run "contagents login" to sign in again, or "contagents logout" to use the token file instead.',
+  file: 'The token file was not accepted. Run "contagents setup" to make a new token, or set CONTAGENTS_TOKEN.',
 };
+const hint = (code: number) => (code === 401 ? UNACCEPTED[used] : code === 429 ? 'Too many runs are active. Try again when one finishes.' : undefined);
 const STUCK = 'Try asking again in other words, for example by naming the file type or the tool it needs, or ask an admin for more access.';
 const fail = (message: string) => { console.error(message); process.exitCode = 1; };
 
 // node:http has no response timeout, and fetch gives up after five minutes.
 // An explicit token wins, then a sign-in, then the token file.
 async function call(method: string, path: string, body?: object): Promise<{ code: number; res: import('node:http').IncomingMessage }> {
-  const token = process.env.CONTAGENTS_TOKEN ?? (await savedToken()) ?? readToken();
+  const signedIn = process.env.CONTAGENTS_TOKEN === undefined ? await savedToken() : null;
+  used = process.env.CONTAGENTS_TOKEN !== undefined ? 'env' : signedIn !== null ? 'login' : 'file';
+  const token = process.env.CONTAGENTS_TOKEN ?? signedIn ?? readToken();
   return new Promise((ok, bad) => {
     const url = apiUrl();
     const req = (url.startsWith('https:') ? secure : request)(url + path, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/x-ndjson', 'content-type': 'application/json' } },
@@ -31,7 +37,7 @@ async function json(res: AsyncIterable<any>): Promise<any> {
   for await (const c of res) text += c;
   return JSON.parse(text);
 }
-const refused = async (code: number, res: any) => fail(HINTS[code] ?? clean((await json(res).catch(() => ({}))).error ?? `The server replied ${code}.`));
+const refused = async (code: number, res: any) => fail(hint(code) ?? clean((await json(res).catch(() => ({}))).error ?? `The server replied ${code}.`));
 
 export async function run(query: string, asJson: boolean, follow = false, paths: string[] = []) {
   const files = [];
