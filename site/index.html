@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<!-- tour checked against main at 7d9e728 on 2026-12-03 -->
+<!-- tour checked against main at d8fbe4e on 2026-12-05 -->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -218,10 +218,10 @@ footer .wrap { display: grid; gap: 8px; border-top: 1px solid var(--line); paddi
       </div>
       <div class="panel setup-notes">
         <ol>
-          <li><strong>Setup checks the machine.</strong><span>It confirms Docker, buildx and gVisor are present, so each agent gets its own kernel.</span></li>
-          <li><strong>It asks four questions.</strong><span>These cover the model, its key, the first folder agents may read and the address teammates will use.</span></li>
-          <li><strong>The key goes to the broker.</strong><span>Agents never see it. The broker adds it to calls that a run is allowed to make.</span></li>
-          <li><strong>The service starts at boot.</strong><span>It restarts after a crash and waits for Docker. The dashboard is ready for the admin token.</span></li>
+          <li><strong>Setup checks the machine.</strong><span>It confirms Node, Docker and buildx, and that gVisor is present, so each agent gets its own kernel. It also warns about what is left to do, here the TLS proxy and rootless Docker.</span></li>
+          <li><strong>It asks five questions.</strong><span>These cover the model, the first folder agents may read, the address teammates will use, where keys are kept and the key itself.</span></li>
+          <li><strong>The key stays encrypted.</strong><span>Setup saves it as an encrypted systemd credential, so it never sits in a plain file. Only the broker gets it, and it adds the key to calls that a run is allowed to make, so agents never see it.</span></li>
+          <li><strong>The service starts at boot.</strong><span>It runs as the engineer's own user, and linger starts it at boot without a login. It restarts after a crash and waits for Docker. The dashboard is ready for the admin token.</span></li>
         </ol>
       </div>
     </div>
@@ -294,19 +294,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, reduce ? 0 : ms));
 const TERM = [
   ['p', '$ ', 'c', 'git clone https://github.com/acme/contagents && cd contagents'],
   ['p', '$ ', 'c', './install.sh'],
-  ['o', 'Linked contagents into ~/.local/bin.'],
+  ['o', 'Linked /home/ops/.local/bin/contagents.'],
   ['o', 'Checking this machine.'],
-  ['g', '  ✓ Node 24.4.0'], ['g', '  ✓ Docker 28.3 with buildx'], ['g', '  ✓ gVisor runtime runsc'],
+  ['g', '✓ Node 24.4.0'], ['g', '✓ not running as root'], ['g', '✓ Docker 28.3.2'], ['g', '✓ Docker has buildx'],
   ['o', ''], ['o', 'Creating /home/ops/.contagents.'],
   ['q', 'Which models do you want, claude or local? [claude] ', 'a', 'claude'],
   ['q', 'Which folder may agents read? [/home/ops/contagents-data] ', 'a', '/srv/finance'],
-  ['q', 'Which https address will teammates use? ', 'a', 'https://agents.acme.internal'],
-  ['q', 'Paste ANTHROPIC_API_KEY. It is not shown.', 'a', ''],
-  ['o', 'Saved a new token for ops in /home/ops/.contagents/token.'],
-  ['o', ''], ['o', 'Checking the setup.'], ['g', '  ✓ Broker image built'], ['g', '  ✓ Folder /srv/finance is readable'],
+  ['q', 'Which https address will teammates use? Leave it empty if only this machine uses Contagents. ', 'a', 'https://agents.acme.internal'],
+  ['q', 'Where should keys be kept, systemd or file? [systemd] ', 'a', 'systemd'],
+  ['q', 'Paste ANTHROPIC_API_KEY. It is not shown. ', 'a', ''],
+  ['o', 'Saved ANTHROPIC_API_KEY in a systemd credential.'],
+  ['o', 'Saved a new token for me in /home/ops/.contagents/token.'],
+  ['o', ''], ['o', 'Checking the setup.'],
+  ['g', '✓ config at /home/ops/.contagents/config.json'], ['g', '✓ Docker has the runsc runtime'],
+  ['o', '! the dashboard answers at https://agents.acme.internal'],
+  ['d', '    Check that the TLS proxy runs and forwards to this server with the original host name, as the README describes.'],
+  ['g', '✓ every principal has a token'], ['g', '✓ /home/ops/.contagents/token is private'], ['g', '✓ ANTHROPIC_API_KEY is set, in a systemd credential'],
+  ['o', '! Docker is rootless, which suits a shared host'],
+  ['d', '    Teammates reach this server, and a server that can use root Docker can become root on this host. Switch to rootless Docker as the README describes under "Rootless Docker and SELinux".'],
+  ['g', '✓ folder data (container check waits for the first serve)'],
+  ['o', ''], ['o', 'Ready. Run "contagents service install" to start the server, then "contagents run \\"your question\\"". The dashboard is at https://agents.acme.internal, and the token in /home/ops/.contagents/token signs you in. Put a TLS proxy in front first, as the README describes.'],
   ['o', ''], ['p', '$ ', 'c', 'contagents service install'],
-  ['o', 'Started contagents with systemd. It starts at boot and restarts after a crash.'],
-  ['d', 'Dashboard at https://agents.acme.internal'],
+  ['o', 'Installed /home/ops/.config/systemd/user/contagents.service.'],
+  ['o', 'Ready at http://127.0.0.1:8787. It starts when you log in.'],
+  ['o', 'To start it at boot without a login, run "sudo loginctl enable-linger $USER".'],
+  ['p', '$ ', 'c', 'sudo loginctl enable-linger $USER'],
 ];
 function termLine(l) {
   if (l[0] === 'p') return `<span class="p">${esc(l[1])}</span>${esc(l[3])}`;
