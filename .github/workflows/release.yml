@@ -1,0 +1,32 @@
+# Publishes a GitHub release with notes from the merged pull requests when a v* tag is pushed.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # A tag like v0.1.0-rc.1 is a prerelease of the version in package.json, so it may carry a suffix.
+      - name: Check the tag matches package.json
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          case "$GITHUB_REF_NAME" in
+            "v$version") ;;
+            "v$version"-*) echo "PRERELEASE=--prerelease" >> "$GITHUB_ENV" ;;
+            *) echo "The tag $GITHUB_REF_NAME does not match version $version in package.json." >&2; exit 1 ;;
+          esac
+      - run: npm ci
+      - run: npm run check
+      - run: npm run test:unit
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $PRERELEASE
+        env:
+          GH_TOKEN: ${{ github.token }}
