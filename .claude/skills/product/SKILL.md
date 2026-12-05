@@ -9,7 +9,7 @@ DJ builds Contagents alone and wants it to become a product other people can use
 
 ## Where things live
 
-- The current goal is the one open GitHub milestone in `djhoomin/contagents`, and its description holds the outcomes that define it. Read it with `gh api repos/djhoomin/contagents/milestones --jq '.[0]'`. The first goal was **Usable**, which is closed, and the current one is **Team pilot**.
+- The current goal is the one open GitHub milestone in `djhoomin/contagents`, and its description holds the outcomes that define it. Read it with `gh api repos/djhoomin/contagents/milestones --jq '.[0]'`. The first goals were **Usable** and **Team pilot**, which are closed, and the current one is **Public release**.
 - The issues that must be done to meet the goal are assigned to that milestone.
 - Everything else stays where it is now. Tracking issues #16 to #21 group the work by area, every item is a sub-issue of one of them, and every item has an `area:` label and a `size:` label (S, M or L). FUTURE.md only points at the issues.
 
