@@ -30,16 +30,18 @@
       const nameIn = input(name ?? '', { required: '', pattern: '[a-z0-9][a-z0-9_\\-]{0,40}', ...(name && { readonly: '' }) });
       const desc = input(s.description, { required: '' }), base = input(s.baseUrl, { required: '', placeholder: 'https://api.example.com' });
       const header = input(s.auth?.header, { placeholder: 'Authorization' }), prefix = input(s.auth?.prefix, { placeholder: 'Bearer ' });
-      const env = input(s.auth?.secretEnv, { placeholder: 'EXAMPLE_TOKEN' });
+      const env = input(s.auth?.secretEnv, { placeholder: 'EXAMPLE_TOKEN' }), app = s.auth?.githubApp;
       const form = el('form', { class: 'setup-form', onsubmit: async (e: Event) => {
         e.preventDefault();
         const service: any = { description: desc.value, baseUrl: base.value.trim() };
-        if (header.value.trim() || env.value.trim()) service.auth = { header: header.value.trim(), secretEnv: env.value.trim(), ...(prefix.value && { prefix: prefix.value }) };
+        if (app) service.auth = s.auth;
+        else if (header.value.trim() || env.value.trim()) service.auth = { header: header.value.trim(), secretEnv: env.value.trim(), ...(prefix.value && { prefix: prefix.value }) };
         open = nameIn.value;
         await after(await adminCall(path(nameIn.value), 'PUT', { service, version }), 'Saved.');
       } },
       field('Name', nameIn), field('Description', desc), field('Base URL', base),
-      el('fieldset', {}, el('legend', {}, 'Auth'), field('Header', header), field('Prefix', prefix), field('Secret name', env)),
+      el('fieldset', {}, el('legend', {}, 'Auth'), ...(app ? [el('p', { class: 'hint' }, `Signs in as GitHub App ${app.appId}, installation ${app.installationId}, with a new token for each run. Change it in the config file.`)]
+        : [field('Header', header), field('Prefix', prefix), field('Secret name', env)])),
       el('div', {}, el('button', { type: 'submit' }, 'Save'), ' ',
         name ? el('button', { type: 'button', class: 'secondary', onclick: async () => {
           if (!confirm(`Remove ${name}?`)) return;
@@ -50,7 +52,8 @@
       detail.replaceChildren(el('h3', {}, name ?? 'New service'), form);
       if (!name) return;
 
-      if (s.auth?.secretEnv) {
+      const keyName = s.auth?.secretEnv ?? app?.keyEnv;
+      if (keyName) {
         const secret = el('input', { type: 'password', autocomplete: 'off', required: '' }) as HTMLInputElement;
         detail.append(el('form', { class: 'setup-form', onsubmit: async (e: Event) => {
           e.preventDefault();
@@ -58,7 +61,7 @@
           secret.value = '';
           await after(r, 'Secret saved.');
         } }, el('h3', {}, 'Secret'),
-        el('p', { class: 'hint' }, `${s.auth.secretEnv}: ${secrets[name] ? 'set' : 'not set'}`),
+        el('p', { class: 'hint' }, `${keyName}: ${secrets[name] ? 'set' : 'not set'}${app ? '. Paste the App\'s private key.' : ''}`),
         field(secrets[name] ? 'Replace secret' : 'Secret', secret), el('div', {}, el('button', { type: 'submit' }, 'Save secret'))));
       }
 

@@ -57,7 +57,7 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
   for (const f of [secrets, join(dirname(file), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });
   const roles = Object.values(c.principals).flatMap((p) => p.roles).map((r) => c.roles[r]);
   const used = new Set(roles.flatMap((r) => Object.keys(r.services ?? {})));
-  const needed = [...new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv)), ...[...used].map((s) => c.services[s].auth?.secretEnv)].filter((n) => n !== undefined);
+  const needed = [...new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv)), ...[...used].map((s) => c.services[s].auth?.secretEnv ?? c.services[s].auth?.githubApp?.keyEnv)].filter((n) => n !== undefined);
   for (const n of new Set(needed)) {
     const from = secretSource(dirname(file), c.instance, n);
     out.push({ ok: !!from, what: from ? `${n} is set, in ${storeName[from]}` : `${n} is set`, fix: c.secretStore === 'file' ? `Add ${n}=... to ${secrets}, with no quotes.` : `Save ${n} in ${storeName[c.secretStore]} as the README describes under "Keys".` });

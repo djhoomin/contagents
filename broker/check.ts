@@ -41,3 +41,26 @@ export function badModelRequest(api: string, path: string, model: string, body: 
 export function allowedService(rules: ServiceRule[] | undefined, method: string, path: string): boolean {
   return safePath(path) && (rules ?? []).some((r) => r.methods.includes(method) && under(path, r.pathPrefix));
 }
+
+// GitHub App installation tokens are narrowed to the repos and permissions a run's rules reach. A rule outside /repos/<owner>/<repo>
+// keeps every repo of the installation, and a path whose permission is not known here keeps the installation's permissions.
+const PERMISSION: Record<string, string> = { issues: 'issues', labels: 'issues', milestones: 'issues', pulls: 'pull_requests', contents: 'contents', commits: 'contents', git: 'contents', actions: 'actions' };
+export function githubScope(rules: ServiceRule[]): { repositories?: string[]; permissions?: Record<string, string> } {
+  const repos = new Set<string>(), permissions: Record<string, string> = {};
+  let everyRepo = false, known = true;
+  for (const r of rules) {
+    const m = /^\/repos\/[^/]+\/([^/]+)(?:\/([^/]+))?/.exec(r.pathPrefix);
+    if (!m) { everyRepo = true; known = false; continue; }
+    repos.add(m[1]);
+    const p = m[2] && PERMISSION[m[2]];
+    if (!p) { known = false; continue; }
+    if (permissions[p] !== 'write') permissions[p] = r.methods.some((x) => x !== 'GET' && x !== 'HEAD') ? 'write' : 'read';
+  }
+  return { ...(!everyRepo && repos.size && { repositories: [...repos] }), ...(known && Object.keys(permissions).length && { permissions }) };
+}
+
+// A private key may arrive on one line, from secrets.env or a password field, so the PEM is rebuilt with its line breaks.
+export function pem(key: string): string {
+  const m = /-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/.exec(key.replace(/\\n/g, '\n'));
+  return m ? `-----BEGIN ${m[1]}-----\n${m[2].replace(/\s+/g, '').match(/.{1,64}/g)!.join('\n')}\n-----END ${m[1]}-----\n` : key;
+}

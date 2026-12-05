@@ -48,7 +48,7 @@ export class Runner {
   private async startBroker(stateDir: string, dir: string) {
     const c = this.config;
     // The broker gets only what it needs. Principals and token hashes stay on the host, and only the secrets that providers and services name reach it.
-    const needed = [...Object.values(c.providers).map((p) => p.keyEnv), ...Object.values(c.services).map((s) => s.auth?.secretEnv)];
+    const needed = [...Object.values(c.providers).map((p) => p.keyEnv), ...Object.values(c.services).map((s) => s.auth?.secretEnv ?? s.auth?.githubApp?.keyEnv)];
     const keys: Record<string, string> = { CTA_HMAC: this.secret };
     for (const n of new Set(needed)) { const v = n && readSecret(dir, c.instance, n); if (n && v !== undefined) keys[n] = v; }
     mkdirSync(stateDir, { recursive: true });

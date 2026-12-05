@@ -16,7 +16,8 @@ export type Provider = { api: 'anthropic-messages' | 'openai-completions'; upstr
 export type ModelRef = { provider: string; model: string };
 export type Service = {
   description: string; baseUrl: string; headers?: Record<string, string>;
-  auth?: { header: string; prefix?: string; secretEnv: string };
+  // A GitHub App service gets a short-lived installation token per run instead of a fixed secret.
+  auth?: { header: string; prefix?: string; secretEnv?: string; githubApp?: { appId: string | number; installationId: string | number; keyEnv: string } };
   external?: boolean;
   // Allows plain http to a host that is not this machine, such as the host's own address under rootless Docker. The secret then crosses that network unencrypted.
   plainHttp?: boolean;
@@ -135,6 +136,10 @@ export function loadConfig(file: string): Config {
     must(s.plainHttp === true || safeServiceUrl(s.baseUrl),
       `service ${n} sends its requests over plain http to ${URL.parse(s.baseUrl)?.host}. Use https, or set "plainHttp": true on the service if that host is this machine or a network you trust`);
     must(s.external === undefined || typeof s.external === 'boolean', `service ${n} has an external flag that is not true or false`);
+    const app: any = s.auth?.githubApp;
+    must(app === undefined || (isObject(app) && keysAre(app, ['appId', 'installationId', 'keyEnv']) && /^\d+$/.test(String(app.appId)) && /^\d+$/.test(String(app.installationId))
+      && typeof app.keyEnv === 'string' && /^[A-Za-z_]\w{0,63}$/.test(app.keyEnv) && !/^CTA_/i.test(app.keyEnv) && s.auth?.secretEnv === undefined),
+      `service ${n} needs githubApp to have a numeric appId and installationId and a keyEnv name, and no secretEnv`);
   }
   must(!has(c.folders, 'upload'), 'the folder name "upload" is kept for files people upload with a question');
   for (const [n, f] of Object.entries(c.folders)) must(f.private === undefined || typeof f.private === 'boolean', `folder ${n} has a private flag that is not true or false`);
