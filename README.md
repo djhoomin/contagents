@@ -118,9 +118,21 @@ docker context use rootless
 sudo loginctl enable-linger $USER
 ```
 
-`--force` is needed because the root daemon's socket file stays behind after it stops. The setup tool ends with an error that it cannot find `docker` next to itself, which is harmless with this package. With Docker's own packages, install `docker-ce-rootless-extras` and follow Docker's rootless guide instead. If another rootless containerd runs for your user, such as the one Lima starts for nerdctl, stop it first, because rootless Docker connects to it and then every container fails to mount.
+`--force` is needed because the root daemon's socket file stays behind after it stops. The setup tool ends with an error that it cannot find `docker` next to itself, which is harmless with this package.
 
-Both setups pass the full test suite, rootless Docker on Ubuntu 24.04 and 26.04 and SELinux on Fedora 44. Under rootless Docker, run the tests with `TEST_HOST` set to the host's own network address, such as `TEST_HOST=$(hostname -I | cut -d' ' -f1)`, because the containers cannot reach the test's fake model on the loopback address.
+With Docker's own `docker-ce` packages, which include `docker-ce-rootless-extras`, these commands follow [Docker's rootless guide](https://docs.docker.com/engine/security/rootless/). The setup tool creates the `rootless` context and switches to it by itself.
+
+```sh
+sudo apt install uidmap dbus-user-session
+sudo systemctl disable --now docker.service docker.socket
+sudo rm -f /var/run/docker.sock
+dockerd-rootless-setuptool.sh install
+sudo loginctl enable-linger $USER
+```
+
+If another rootless containerd runs for your user, such as the one Lima starts for nerdctl, stop it first, because rootless Docker connects to it and then every container fails to mount.
+
+Both setups pass the full test suite, rootless Docker on Ubuntu 24.04 and 26.04 with `docker.io` and on Ubuntu 26.04 with `docker-ce`, and SELinux on Fedora 44. Under rootless Docker, run the tests with `TEST_HOST` set to the host's own network address, such as `TEST_HOST=$(hostname -I | cut -d' ' -f1)`, because the containers cannot reach the test's fake model on the loopback address.
 
 ## Watching runs
 
