@@ -84,7 +84,7 @@
           el('td', { class: 'mono' }, services[n].baseUrl),
           el('td', {}, services[n].auth ? (secrets[n] ? 'Set' : el('span', { class: 'error' }, 'Missing')) : 'None'),
           el('td', {}, Object.keys(roles).filter((r) => roles[r]?.services?.[n]).join(', ') || 'None'))))) : el('p', { class: 'hint' }, 'No services.'),
-      el('p', { class: 'hint' }, st.body.secretsChanged ? `Secrets changed ${new Date(st.body.secretsChanged).toLocaleString()}` : 'No secrets file.'),
+      el('p', { class: 'hint' }, st.body.store === 'keychain' ? 'Secrets are saved in the Keychain.' : st.body.store === 'systemd' ? 'Secrets are saved as encrypted systemd credentials.' : st.body.secretsChanged ? `Secrets changed ${new Date(st.body.secretsChanged).toLocaleString()}` : 'No secrets file.'),
       el('button', { type: 'button', onclick: () => edit(null) }, 'Add service'),
       detail);
     if (open && services[open]) edit(open);

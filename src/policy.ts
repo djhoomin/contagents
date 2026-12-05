@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { safePath, under, type ServiceRule } from './token.ts';
 import { parseCron } from './schedule.ts';
 import type { Telemetry } from './telemetry.ts';
+import { STORES, type Store } from './secrets.ts';
 
 export type Mode = 'ro' | 'rw';
 export const expandHome = (path: string) => path.replace(/^~(?=\/)/, homedir());
@@ -27,7 +28,7 @@ export type Plan = Grants;
 export type Config = {
   // The https address a TLS proxy serves this server at, for teammates on other machines. Local addresses keep working.
   publicUrl?: string;
-  instance: string; runtime?: string; telemetry?: Telemetry; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number; coldDays: number; maxImageDays: number;
+  instance: string; secretStore: Store; runtime?: string; telemetry?: Telemetry; port: number; registryPort: number; maxRuns: number; hotImages: number; runTimeoutMs: number; retentionDays: number; coldDays: number; maxImageDays: number;
   models: { planner: ModelRef; agent: ModelRef };
   providers: Record<string, Provider>;
   packages: Record<string, Package>;
@@ -88,11 +89,12 @@ export function loadConfig(file: string): Config {
   let raw;
   try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new ConfigError(`${file} is not valid JSON: ${(e as Error).message}`); }
   const c: Config = {
-    instance: 'main', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
+    instance: 'main', secretStore: 'file', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
     packages: {}, folders: {}, services: {}, tools: {}, oidc: {}, schedules: {}, ...raw,
   };
   for (const key of ['providers', 'packages', 'folders', 'services', 'tools', 'roles', 'principals', 'models', 'oidc'] as const) must(isObject(c[key]), `${key} must be an object`);
   must(NAME.test(c.instance), 'instance name is invalid');
+  must(STORES.includes(c.secretStore), `secretStore must be one of ${STORES.join(', ')}`);
   must(c.telemetry === undefined || (isObject(c.telemetry) && keysAre(c.telemetry, ['url', 'headers', 'content']) && typeof c.telemetry.url === 'string'
     && /^https?:$/.test(URL.parse(c.telemetry.url)?.protocol ?? '') && (c.telemetry.headers === undefined || (isObject(c.telemetry.headers) && Object.values(c.telemetry.headers).every((v) => typeof v === 'string')))
     && (c.telemetry.content === undefined || typeof c.telemetry.content === 'boolean')), 'telemetry needs an http or https url, string headers and a true or false content flag');

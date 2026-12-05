@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { readSecrets } from './home.ts';
 import { access } from './ui.ts';
 
 export type Telemetry = { url: string; headers?: Record<string, string>; content?: boolean };
@@ -51,12 +50,12 @@ export function toSpans(run: RunRecord, events: Stored[], content: boolean) {
   return { resourceSpans: [{ resource: { attributes: attributes({ 'service.name': 'contagents' }) }, scopeSpans: [{ scope: { name: 'contagents' }, spans }] }] };
 }
 
-// Header values can name secrets as ${NAME}, read from secrets.env, so keys stay out of the config.
-export function exporter(t: Telemetry, secretsFile: string): (run: RunRecord, events: Stored[]) => void {
-  const secrets = readSecrets(secretsFile);
+// Header values can name secrets as ${NAME}, read from the secret store, so keys stay out of the config.
+export function exporter(t: Telemetry, secret: (name: string) => string | undefined): (run: RunRecord, events: Stored[]) => void {
   const headers = Object.fromEntries(Object.entries(t.headers ?? {}).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_, n) => {
-    if (!(n in secrets)) throw new Error(`telemetry header ${k} names ${n}, which is not in secrets.env`);
-    return secrets[n];
+    const v = secret(n);
+    if (v === undefined) throw new Error(`telemetry header ${k} names ${n}, which is not set`);
+    return v;
   })]));
   const url = /\/v1\/traces\/?$/.test(t.url) ? t.url : `${t.url.replace(/\/$/, '')}/v1/traces`;
   // Export never delays or fails a run, so errors are only logged.

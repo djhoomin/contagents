@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { docker, quiet } from './docker.ts';
-import { configPath, secretNames } from './home.ts';
+import { configPath } from './home.ts';
+import { secretSource, storeName, storeProblem } from './secrets.ts';
 import { ROOT, baseFingerprint, baseRepo } from './images.ts';
 import { loadConfig, type Config } from './policy.ts';
 
@@ -51,12 +52,16 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
     out.push({ ok: !!r?.ok, warn: true, what: `the dashboard answers at ${c.publicUrl}`, fix: 'Check that the TLS proxy runs and forwards to this server with the original host name, as the README describes.' });
   }
   out.push({ ok: !Object.values(c.principals).some((p) => /^0+$/.test(p.tokenSha256)), what: 'every principal has a token', fix: 'Run "contagents setup" to make one.' });
-  const secrets = join(dirname(file), 'secrets.env'), names = secretNames(secrets);
+  const secrets = join(dirname(file), 'secrets.env'), problem = storeProblem(c.secretStore);
+  if (problem) out.push({ ok: false, what: `secrets can be saved in ${storeName[c.secretStore]}`, fix: `${problem[0].toUpperCase()}${problem.slice(1)}, so set "secretStore" to "file" in ${file}.` });
   for (const f of [secrets, join(dirname(file), 'token')]) if (existsSync(f)) out.push({ ok: (statSync(f).mode & 0o077) === 0, what: `${f} is private`, fix: `Run "chmod 600 ${f}".` });
   const roles = Object.values(c.principals).flatMap((p) => p.roles).map((r) => c.roles[r]);
   const used = new Set(roles.flatMap((r) => Object.keys(r.services ?? {})));
   const needed = [...new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv)), ...[...used].map((s) => c.services[s].auth?.secretEnv)].filter((n) => n !== undefined);
-  for (const n of new Set(needed)) out.push({ ok: names.has(n), what: `${n} is set`, fix: `Add ${n}=... to ${secrets}, with no quotes.` });
+  for (const n of new Set(needed)) {
+    const from = secretSource(dirname(file), c.instance, n);
+    out.push({ ok: !!from, what: from ? `${n} is set, in ${storeName[from]}` : `${n} is set`, fix: c.secretStore === 'file' ? `Add ${n}=... to ${secrets}, with no quotes.` : `Save ${n} in ${storeName[c.secretStore]} as the README describes under "Keys".` });
+  }
   const base = `${baseRepo(c.instance)}:${baseFingerprint()}`;
   const haveBase = !!(await quiet(['image', 'inspect', '-f', 'ok', base]));
   const security = await quiet(['info', '-f', '{{json .SecurityOptions}}']), rootless = security.includes('name=rootless');

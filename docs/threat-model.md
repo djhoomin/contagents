@@ -6,7 +6,7 @@ This page puts the reasoning behind Contagents' security in one place. It says w
 
 - **The host**, which means the machine Contagents runs on and the files on it that no role grants.
 - **Folders**, each of which should be readable or writable only by runs that a role and a plan allow.
-- **Keys**, such as model provider keys and service tokens in `secrets.env`, which no agent should ever hold.
+- **Keys**, such as model provider keys and service tokens in the Keychain, systemd credentials or `secrets.env`, which no agent should ever hold.
 - **Services**, such as GitHub, which a run should reach only on the methods and paths its plan allows.
 - **The run history**, where a caller should see only their own runs, and an owner should also see the runs of their agents.
 
@@ -45,7 +45,7 @@ This page puts the reasoning behind Contagents' security in one place. It says w
 - **A hijacked agent misusing its own run's access.** It can read every folder its run was given, change files in a writable folder, call the service paths its plan allows and send what it read to the model provider. The data flow check stops the riskiest pairing for approval, but services limited to GET don't trigger it, and a GET can still carry data out in its URL.
 - **A kernel exploit.** Without gVisor, containers share the host kernel. With gVisor, an escape needs a gVisor bug as well. Micro-VMs are tracked in [#11](https://github.com/djhoomin/contagents/issues/11).
 - **A compromised server.** The server can control Docker, which makes it equivalent to root on a host with the usual Docker. Rootless Docker limits that to the rights of the user that runs Contagents, and a gate that builds every container itself is tracked in [#12](https://github.com/djhoomin/contagents/issues/12). On macOS, Colima mounts your home folder writable into its VM, so a compromised server has your account either way.
-- **Keys on disk.** `secrets.env` holds keys in plain text, protected only by its file mode, and GitHub tokens there don't expire. The OS secret store and short-lived GitHub tokens are tracked in [#76](https://github.com/djhoomin/contagents/issues/76) and [#77](https://github.com/djhoomin/contagents/issues/77).
+- **Keys on the host.** With the default `"file"` store, `secrets.env` holds keys in plain text, protected only by its file mode. The Keychain and systemd credentials keep them encrypted at rest, but anyone who runs code as your user can still ask the store for them, and while the broker runs they also sit in Docker's storage, which anyone who controls Docker can read. GitHub tokens don't expire, and short-lived ones are tracked in [#77](https://github.com/djhoomin/contagents/issues/77).
 - **Stolen tokens.** Static tokens don't expire until they're replaced on the People page, and anyone holding one acts as its principal.
 - **A busy server.** `maxRuns` caps how many runs happen at once, but one caller can still use every slot.
 - **Wrong answers.** An agent can misread a file or get the arithmetic wrong, and nothing here checks that.

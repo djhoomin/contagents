@@ -65,9 +65,26 @@ contagents run "What is in my data folder?"
 
 `install.sh` links `contagents` into `~/.local/bin` and runs `contagents setup`. Setup checks the machine, asks for a model, a key, a folder and the address teammates will use, and makes a token for you as an admin, so the setup pages in the dashboard can do the rest. It writes to `~/.contagents`, or to `CONTAGENTS_HOME` if that is set. You can run it again at any time, and it never replaces a config or a key. `contagents doctor` repeats the checks.
 
-To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and put `GITHUB_TOKEN=...` in `secrets.env` with no quotes.
+To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and save `GITHUB_TOKEN` as described under [Keys](#keys).
 
 Role, principal, folder and package changes apply to the next request. Services and secrets saved on the Services page apply to the next run, because saving restarts the broker. When runs are active, the secret is saved and the page asks you to save it again once they finish. Provider, model and limit changes, and services or secrets edited in the files, need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
+
+### Keys
+
+Keys live in the store that `"secretStore"` in the config names. On macOS, setup offers the login Keychain, and on Linux with systemd 256 or newer it offers encrypted systemd credentials, which only your user on that machine can decrypt. With `"file"`, which is the default, keys are lines of `NAME=value` with no quotes in `~/.contagents/secrets.env`. Whatever the store, the server also reads `secrets.env`, but a key in the OS store wins, and keys saved on the Services page or in setup go to the configured store and are removed from the file. `contagents doctor` says where each key comes from without showing it. The broker gets only the keys that its providers and services name, in a Docker volume that is removed when the server stops, so `docker inspect` doesn't show them.
+
+To move a key out of `secrets.env`, save it in the store, delete its line from the file, and restart with `contagents service install`. The Keychain item's service is `contagents-` followed by the instance name, which is `main` unless the config says otherwise, and `-w` at the end makes `security` ask for the value, so it never appears in your shell history.
+
+```sh
+security add-generic-password -s contagents-main -a ANTHROPIC_API_KEY -w
+```
+
+With systemd, `systemd-creds` reads the value from stdin and encrypts it into the `credentials` folder next to the config.
+
+```sh
+mkdir -m 700 -p ~/.contagents/credentials
+read -rs KEY && printf %s "$KEY" | systemd-creds encrypt --user --name=ANTHROPIC_API_KEY - ~/.contagents/credentials/ANTHROPIC_API_KEY.cred; unset KEY
+```
 
 ## Running in the background
 
@@ -172,7 +189,7 @@ To send each run as an OpenTelemetry trace to Jaeger, Phoenix, Langfuse or anoth
 "telemetry": { "url": "http://localhost:4318", "headers": { "authorization": "Basic ${LANGFUSE_AUTH}" }, "content": false }
 ```
 
-Each run becomes one trace, with spans for planning, the image, the agent, every model call, every tool call and every service call. Model spans follow the OpenTelemetry GenAI conventions for model names and token counts, and cost is in `contagents.cost_usd`. A header value can name a secret as `${NAME}`, and the server reads it from `secrets.env`. Export is off unless `url` is set. With `content` off, which is the default, queries, answers, tool arguments, service URLs and the agent's reasons stay on this machine. Export runs after the run finishes, so a slow or failing backend never delays an answer.
+Each run becomes one trace, with spans for planning, the image, the agent, every model call, every tool call and every service call. Model spans follow the OpenTelemetry GenAI conventions for model names and token counts, and cost is in `contagents.cost_usd`. A header value can name a secret as `${NAME}`, and the server reads it from the [key store](#keys). Export is off unless `url` is set. With `content` off, which is the default, queries, answers, tool arguments, service URLs and the agent's reasons stay on this machine. Export runs after the run finishes, so a slow or failing backend never delays an answer.
 
 ## Agents over MCP
 

@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { checkConfig, checkDocker, report } from './doctor.ts';
 import { docker } from './docker.ts';
-import { configPath, home, secretNames } from './home.ts';
+import { configPath, home } from './home.ts';
+import { secretSource, storeName, storeProblem, writeSecret } from './secrets.ts';
 import { ROOT } from './images.ts';
 import { hashToken, loadConfig } from './policy.ts';
 
@@ -59,6 +60,9 @@ export async function setup(): Promise<boolean> {
     c.principals.me.admin = true; // the person who installs it runs the setup pages, so nobody needs to edit the file
     const pub = await ask('Which https address will teammates use? Leave it empty if only this machine uses Contagents.');
     if (pub) c.publicUrl = pub;
+    // The OS store keeps keys out of a plain text file, so it is offered whenever this machine has one.
+    const os = process.platform === 'darwin' ? 'keychain' : 'systemd';
+    if (!storeProblem(os) && (await ask(`Where should keys be kept, ${os} or file?`, os)).toLowerCase().startsWith(os[0])) c.secretStore = os;
     writeFileSync(`${configPath()}.new`, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
     loadConfig(`${configPath()}.new`); // a bad answer stops here, before anything is kept
     renameSync(`${configPath()}.new`, configPath());
@@ -67,12 +71,12 @@ export async function setup(): Promise<boolean> {
   const c = loadConfig(configPath());
   const secrets = join(home(), 'secrets.env');
   for (const key of new Set([c.models.planner, c.models.agent].map((m) => c.providers[m.provider].keyEnv))) {
-    if (!key || secretNames(secrets).has(key)) continue;
+    if (!key || secretSource(home(), c.instance, key)) continue;
     const value = await ask(`Paste ${key}. It is not shown.`, process.env[key] ?? '', true);
-    if (!value) { console.log(`${key} is still missing. Add it to ${secrets}.`); continue; }
+    if (!value) { console.log(`${key} is still missing. Run setup again to paste it.`); continue; }
     if (/\s/.test(value)) throw new Error(`${key} must not contain spaces`);
-    const old = existsSync(secrets) ? readFileSync(secrets, 'utf8') : '';
-    appendFileSync(secrets, `${old && !old.endsWith('\n') ? '\n' : ''}${key}=${value}\n`, { mode: 0o600 });
+    writeSecret(home(), c.instance, c.secretStore, key, value);
+    console.log(`Saved ${key} in ${storeName[c.secretStore]}.`);
   }
   if (existsSync(secrets)) chmodSync(secrets, 0o600);
 

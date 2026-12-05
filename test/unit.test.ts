@@ -20,6 +20,8 @@ import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 import { due, matches, parseCron } from '../src/schedule.ts';
 import { lockInstance } from '../src/server.ts';
+import { readSecret, secretSource, writeSecret } from '../src/secrets.ts';
+import { execFileSync } from 'node:child_process';
 
 const grants: Grants = {
   tools: ['read'], packages: ['jq'], folders: { data: 'ro', out: 'rw' },
@@ -446,4 +448,19 @@ test('an instance name is locked to one server, and a lock left by a crash is ta
   writeFileSync(file, '99999999');
   lockInstance(name, 'config.json')();
   assert.ok(!existsSync(file));
+});
+
+test('a key in the OS store wins over secrets.env, and moving it there removes it from the file', { skip: process.platform !== 'darwin' && 'the Keychain exists only on macOS' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cta-secrets-')), instance = `unit-${process.pid}`;
+  writeSecret(dir, instance, 'file', 'A_KEY', 'from-file');
+  writeSecret(dir, instance, 'file', 'OTHER', 'stays');
+  assert.deepEqual([readSecret(dir, instance, 'A_KEY'), secretSource(dir, instance, 'A_KEY')], ['from-file', 'file']);
+  try {
+    writeSecret(dir, instance, 'keychain', 'A_KEY', 'from "keychain" é');
+    assert.deepEqual([readSecret(dir, instance, 'A_KEY'), secretSource(dir, instance, 'A_KEY')], ['from "keychain" é', 'keychain']);
+    assert.equal(readFileSync(join(dir, 'secrets.env'), 'utf8'), 'OTHER=stays\n');
+    assert.equal(secretSource(dir, instance, 'MISSING'), null);
+  } finally {
+    execFileSync('security', ['delete-generic-password', '-s', `contagents-${instance}`, '-a', 'A_KEY'], { stdio: 'ignore' });
+  }
 });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { docker, quiet } from './docker.ts';
 import { fromPi, type Emit } from './events.ts';
-import { readSecrets } from './home.ts';
+import { readSecret } from './secrets.ts';
 import { ROOT } from './images.ts';
 import { folderOf, type Config, type ModelRef, type Plan } from './policy.ts';
 import { sign } from './token.ts';
@@ -24,33 +24,33 @@ export class Runner {
   get prefix() { return `contagents-${this.config.instance}`; }
   get broker() { return `${this.prefix}-broker`; }
   get registry() { return `${this.prefix}-registry`; }
+  get keys() { return `${this.prefix}-broker-keys`; }
   get label() { return `contagents.run=${this.config.instance}`; }
 
-  async start(stateDir: string, secretsFile: string | null) {
+  async start(stateDir: string, dir: string) {
     if (process.getuid?.() === 0) throw new Error('refusing to run as root, because agents run with this user ID');
     const security = await docker(['info', '-f', '{{json .SecurityOptions}}']);
     this.rootless = security.includes('name=rootless');
     this.selinux = security.includes('name=selinux');
     await this.sweep();
     await this.startRegistry();
-    await this.startBroker(stateDir, secretsFile);
+    await this.startBroker(stateDir, dir);
   }
 
   // Starts the broker again with a newer config so it learns new services and secrets. Only call it with no runs active,
   // because runs reach the broker over their own networks. The instance and registry port are kept, since containers are named after them.
-  async restartBroker(config: Config, stateDir: string, secretsFile: string | null) {
+  async restartBroker(config: Config, stateDir: string, dir: string) {
     this.config = { ...config, instance: this.config.instance, registryPort: this.config.registryPort };
     await quiet(['rm', '-f', this.broker]);
-    await this.startBroker(stateDir, secretsFile);
+    await this.startBroker(stateDir, dir);
   }
 
-  private async startBroker(stateDir: string, secretsFile: string | null) {
+  private async startBroker(stateDir: string, dir: string) {
     const c = this.config;
     // The broker gets only what it needs. Principals and token hashes stay on the host, and only the secrets that providers and services name reach it.
-    // Values travel in the docker process environment, so they never appear in a command line.
-    const all = secretsFile ? readSecrets(secretsFile) : {};
     const needed = [...Object.values(c.providers).map((p) => p.keyEnv), ...Object.values(c.services).map((s) => s.auth?.secretEnv)];
-    const secrets = Object.fromEntries(needed.filter((n): n is string => !!n && Object.hasOwn(all, n)).map((n) => [n, all[n]]));
+    const keys: Record<string, string> = { CTA_HMAC: this.secret };
+    for (const n of new Set(needed)) { const v = n && readSecret(dir, c.instance, n); if (n && v !== undefined) keys[n] = v; }
     mkdirSync(stateDir, { recursive: true });
     const brokerDir = join(stateDir, 'broker');
     mkdirSync(brokerDir, { recursive: true });
@@ -59,9 +59,13 @@ export class Runner {
     if (this.selinux) execFileSync('chcon', ['-R', '-t', 'container_file_t', brokerDir]);
     await docker(['build', '-q', '-t', 'contagents-broker', '-f', join(ROOT, 'broker/Dockerfile'), ROOT], { timeout: 600_000 });
     if (!(await quiet(['network', 'inspect', `${this.prefix}-egress`]))) await docker(['network', 'create', `${this.prefix}-egress`]);
+    // The keys go into a volume through stdin, so they never appear in a command line, a host file or docker inspect, and survive a broker restart.
+    const user = this.rootless ? '0:0' : `${process.getuid!()}:${process.getgid!()}`;
+    await docker(['run', '--rm', '-i', '--network', 'none', '--user', '0:0', '--mount', `type=volume,src=${this.keys},dst=/keys`, '--entrypoint', 'sh', 'contagents-broker',
+      '-c', `umask 077 && cat > /keys/keys.json && chown ${user} /keys/keys.json`], { input: JSON.stringify(keys) });
     await docker(['run', '-d', '--name', this.broker, '--restart', 'unless-stopped', '--network', `${this.prefix}-egress`, '--add-host', 'host.docker.internal:host-gateway', ...HARDEN,
-      '--user', this.rootless ? '0:0' : `${process.getuid!()}:${process.getgid!()}`, '--log-driver', 'json-file', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3', '--memory', '512m', '--pids-limit', '128', '--mount', `type=bind,src=${brokerDir},dst=/config,readonly`,
-      ...Object.keys(secrets).flatMap((k) => ['-e', k]), '-e', 'CTA_HMAC', 'contagents-broker'], { env: { ...secrets, CTA_HMAC: this.secret } });
+      '--user', user, '--log-driver', 'json-file', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3', '--memory', '512m', '--pids-limit', '128', '--mount', `type=bind,src=${brokerDir},dst=/config,readonly`,
+      '--mount', `type=volume,src=${this.keys},dst=/keys,readonly`, 'contagents-broker']);
     for (let i = 0; !(await quiet(['logs', this.broker])).includes('broker ready'); i++) {
       if (i > 40) throw new Error(`the broker did not start: ${await docker(['logs', this.broker]).catch(String)}`);
       await new Promise((r) => setTimeout(r, 250));
@@ -112,6 +116,7 @@ export class Runner {
     const ids = (await quiet(['ps', '-aq', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
     if (ids.length) await quiet(['rm', '-f', ...ids]);
     await quiet(['rm', '-f', this.broker]);
+    await quiet(['volume', 'rm', '-f', this.keys]);
     const nets = (await quiet(['network', 'ls', '-q', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
     for (const n of nets) await quiet(['network', 'rm', n]);
     const volumes = (await quiet(['volume', 'ls', '-q', '--filter', `label=${this.label}`])).split('\n').filter(Boolean);
