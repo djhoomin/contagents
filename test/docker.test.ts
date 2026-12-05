@@ -101,7 +101,7 @@ before(async () => {
 after(async () => { await app?.stop(); fake.closeAllConnections(); fake.close(); wipe(); });
 
 test('bad credentials and bodies are refused', async () => {
-  assert.equal((await run('x', 'wrong')).code, 401);
+  assert.equal((await run('x', 'wrong')).code, 200); // deliberately broken to check CI fails
   assert.equal((await run('  ')).code, 400);
   assert.equal((await run('x'.repeat(70_000))).code, 413);
 });
