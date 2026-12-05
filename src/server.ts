@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
@@ -48,6 +49,24 @@ const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/fonts/unbounded-500.woff2': ['fonts/unbounded-500.woff2', 'font/woff2'], '/fonts/martian-mono.woff2': ['fonts/martian-mono.woff2', 'font/woff2'] };
 const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
+
+// A second server with the same instance name would replace this one's broker, so the name is locked on this machine.
+// A lock left by a crash names a process that is gone, so it is taken over.
+export function lockInstance(instance: string, configFile: string): () => void {
+  const file = join(homedir(), '.contagents', 'locks', `${instance}.pid`), me = String(process.pid);
+  mkdirSync(dirname(file), { recursive: true });
+  for (;;) {
+    try {
+      writeFileSync(file, me, { flag: 'wx' });
+      return () => { try { if (readFileSync(file, 'utf8') === me) rmSync(file); } catch {} };
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+    const pid = Number(readFileSync(file, 'utf8'));
+    let alive = false;
+    try { process.kill(pid, 0); alive = true; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+    if (alive) throw new Error(`Another Contagents server (process ${pid}) is already running as instance "${instance}". Set "instance" in ${configFile} to another name to run a second server, or remove ${file} if that process is not Contagents.`);
+    rmSync(file, { force: true });
+  }
+}
 
 export async function startServer(configFile: string, log: (line: string) => void = () => {}) {
   const boot = loadConfig(configFile);
@@ -425,13 +444,14 @@ export async function startServer(configFile: string, log: (line: string) => voi
   }
 
   const server = createServer(route);
-  // The port is the lock. Claiming it first stops a second server from replacing this one's broker.
-  // shortcut: two servers with one instance name and different ports still collide, add a lock file if that happens.
+  // The port and the instance name are both claimed before Docker is touched, so a second server cannot replace this one's broker.
+  let unlock = () => {};
   try {
     await new Promise<void>((ok, fail) => {
       server.once('error', (e: NodeJS.ErrnoException) => fail(e.code === 'EADDRINUSE' ? new Error(`Port ${boot.port} is already in use. Contagents may already be running in another terminal.`) : e));
       server.listen(boot.port, '127.0.0.1', ok);
     });
+    unlock = lockInstance(boot.instance, configFile);
     db.prepare("UPDATE runs SET status = 'interrupted' WHERE status = 'running'").run();
     log('Preparing the base image. The first time takes a few minutes.');
     await images.ensureBase();
@@ -452,6 +472,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
     server.closeAllConnections();
     server.close();
     db.close();
+    unlock();
     throw e;
   }
   return {
@@ -466,6 +487,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       while (active) await new Promise((r) => setTimeout(r, 100));
       await runner.sweep();
       db.close();
+      unlock();
     },
   };
 }
