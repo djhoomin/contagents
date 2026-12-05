@@ -65,7 +65,7 @@ contagents run "What is in my data folder?"
 
 `install.sh` links `contagents` into `~/.local/bin` and runs `contagents setup`. Setup checks the machine, asks for a model, a key, a folder and the address teammates will use, and makes a token for you as an admin, so the setup pages in the dashboard can do the rest. It writes to `~/.contagents`, or to `CONTAGENTS_HOME` if that is set. You can run it again at any time, and it never replaces a config or a key. `contagents doctor` repeats the checks.
 
-To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and save `GITHUB_TOKEN` as described under [Keys](#keys).
+To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and save `GITHUB_TOKEN` as described under [Keys](#keys), or use a [GitHub App](#github-app-tokens) so each run gets a token that expires within an hour.
 
 Role, principal, folder and package changes apply to the next request. Services and secrets saved on the Services page apply to the next run, because saving restarts the broker. When runs are active, the secret is saved and the page asks you to save it again once they finish. Provider, model and limit changes, and services or secrets edited in the files, need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
 
@@ -314,6 +314,18 @@ Review the code before you pin it. A pi extension runs with pi's full rights ins
 ## Subfolders
 
 A plan can narrow a folder to a subfolder, such as `reports/2024`, when the query names one. A role can also grant just a subfolder, for example `"folders": { "reports/2024": "ro" }`. A subfolder plan is allowed when a granted folder or a wider granted subfolder covers it with the same or a stronger mode, and the agent then sees only that subfolder at `/work/reports/2024`. Contagents mounts it through a Docker volume with `volume-subpath`, so Docker itself resolves the path and refuses a symlink that leads out of the folder. A path segment must start with a letter or digit, so `..` and hidden folders cannot be named.
+
+## GitHub App tokens
+
+A personal GitHub token works everywhere you do for as long as it lives, so a GitHub service can sign in as a GitHub App instead. The broker then holds the App's private key and asks GitHub for an installation token the first time a run calls the service. That token expires within an hour, works only on the repos named in the run's rules, and has only the permissions those rules need, such as issues read for a `GET` on `/repos/acme/app/issues`. A rule outside `/repos/<owner>/<repo>` keeps every repo the App is installed on, and a path whose permission Contagents doesn't know, such as `/repos/acme/app/hooks`, keeps the App's own permissions. The run's timeline says which repos and permissions the token covered, and never shows the token.
+
+Create a GitHub App with the permissions your roles need, install it on the repos they use, and download a private key. The App ID is on the App's settings page, and the installation ID is the number at the end of the installation's settings URL. Replace `secretEnv` in the service's `auth` with the App, and save the private key under the name `keyEnv` gives, as described under [Keys](#keys). The Services page also accepts the key pasted as it is.
+
+```json
+"auth": { "header": "authorization", "prefix": "Bearer ", "githubApp": { "appId": "123456", "installationId": "78901234", "keyEnv": "GITHUB_APP_KEY" } }
+```
+
+In `secrets.env` the key goes on one line with `\n` where its line breaks were, which `awk 'NF {printf "%s\\n", $0}' key.pem` prints.
 
 ## Private data and outside services
 

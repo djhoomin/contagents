@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -20,9 +20,23 @@ const tryDk = (...a: string[]) => { try { return dk(...a); } catch { return ''; 
 // A second plan and second set of calls apply after an escalation.
 const traces: any[] = [], prompts = { planner: '', agent: '' };
 let plan: any, plan2: any, calls: { name: string; args: object }[] = [], calls2: typeof calls = [], planners = 0, agents = 0, hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
+// A GitHub App's key, and the token requests the fake GitHub received.
+const appKey = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+let mints: { signed: boolean; iss: string; url: string; body: any }[] = [];
 const fake = createServer(async (req, res) => {
   let b = '';
   for await (const c of req) b += c;
+  if (req.url!.startsWith('/gh')) {
+    if (req.url!.endsWith('/access_tokens')) {
+      const [h, p, sig] = String(req.headers.authorization).replace(/^Bearer /, '').split('.');
+      const body = JSON.parse(b);
+      mints.push({ signed: verify('RSA-SHA256', Buffer.from(`${h}.${p}`), appKey.publicKey, Buffer.from(sig, 'base64url')), iss: JSON.parse(Buffer.from(p, 'base64url').toString()).iss, url: req.url!, body });
+      res.writeHead(body.repositories?.includes('other') ? 422 : 201, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(body.repositories?.includes('other') ? { message: 'There is at least one repository that is not accessible to the parent installation.' } : { token: 'ghs_minted', expires_at: new Date(Date.now() + 3_600_000).toISOString() }));
+    }
+    serviceAuth.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    return res.end('gh says hi');
+  }
   if (req.url === '/otel/v1/traces') { traces.push(JSON.parse(b)); return res.end('{}'); }
   if (req.url!.startsWith('/svc')) {
     serviceAuth.push(`${req.method} ${req.url} ${req.headers.authorization}`);
@@ -81,7 +95,7 @@ before(async () => {
   wipe();
   for (const d of ['conf', 'ro', 'rw', 'hidden']) mkdirSync(join(root, d), { recursive: true });
   writeFileSync(join(root, 'ro/a.txt'), 'readable');
-  writeFileSync(join(root, 'conf/secrets.env'), 'MODEL_KEY=real-model-key\nSVC_KEY=real-service-key\nUNUSED_KEY=never-sent\n');
+  writeFileSync(join(root, 'conf/secrets.env'), `MODEL_KEY=real-model-key\nSVC_KEY=real-service-key\nUNUSED_KEY=never-sent\nGH_APP_KEY=${appKey.privateKey.replace(/\n/g, '\\n')}\n`);
   await new Promise<void>((r) => fake.listen(0, '0.0.0.0', r));
   const host = `http://${process.env.TEST_HOST ?? 'host.docker.internal'}:${(fake.address() as AddressInfo).port}`;
   config = {
@@ -90,8 +104,9 @@ before(async () => {
     providers: { fake: { api: 'openai-completions', upstream: `${host}/v1`, keyEnv: 'MODEL_KEY' } },
     packages: { jq: { manager: 'apt', spec: 'jq', description: 'JSON' }, tree: { manager: 'apt', spec: 'tree', description: 'tree' } },
     folders: Object.fromEntries(['ro', 'rw', 'hidden'].map((n) => [n, { path: join(root, n), description: n }])),
-    services: { svc: { description: 's', baseUrl: `${host}/svc`, plainHttp: true, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } } },
-    roles: { r: { tools: ['read', 'bash'], packages: ['jq', 'tree'], folders: { ro: 'ro', rw: 'rw' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }] } } },
+    services: { svc: { description: 's', baseUrl: `${host}/svc`, plainHttp: true, auth: { header: 'authorization', prefix: 'Bearer ', secretEnv: 'SVC_KEY' } },
+      gh: { description: 'g', baseUrl: `${host}/gh`, plainHttp: true, auth: { header: 'authorization', prefix: 'Bearer ', githubApp: { appId: '42', installationId: '7', keyEnv: 'GH_APP_KEY' } } } },
+    roles: { r: { tools: ['read', 'bash'], packages: ['jq', 'tree'], folders: { ro: 'ro', rw: 'rw' }, services: { svc: [{ methods: ['GET'], pathPrefix: '/ok' }], gh: [{ methods: ['GET', 'POST'], pathPrefix: '/repos/acme' }] } } },
     principals: { me: { tokenSha256: hashToken('tok'), roles: ['r'] }, other: { tokenSha256: hashToken('tok2'), roles: ['r'] }, agent: { tokenSha256: hashToken('atok'), roles: ['r'], owner: 'me' } },
   };
   save();
@@ -154,6 +169,25 @@ test('concurrent runs cannot reach each other', async () => {
   assert.equal(second.code, 200, JSON.stringify(second));
   assert.match(second.answer, /ENETUNREACH|EHOSTUNREACH|timeout/);
   await first;
+});
+
+test('a GitHub App service gets one token per run, narrowed to the run, and a repo the App cannot reach is refused', async () => {
+  const req = (path: string) => ({ name: 'service_request', args: { service: 'gh', method: 'GET', path } });
+  plan = P({ tools: [], services: { gh: [{ methods: ['GET'], pathPrefix: '/repos/acme/app/issues' }] } });
+  calls = [req('/repos/acme/app/issues'), req('/repos/acme/app/issues/1')];
+  serviceAuth = []; mints = [];
+  const r = await run();
+  assert.equal(r.answer.match(/HTTP 200\ngh says hi/g)?.length, 2, r.answer);
+  assert.deepEqual(serviceAuth, ['GET /gh/repos/acme/app/issues Bearer ghs_minted', 'GET /gh/repos/acme/app/issues/1 Bearer ghs_minted']);
+  assert.deepEqual(mints, [{ signed: true, iss: '42', url: '/gh/app/installations/7/access_tokens', body: { repositories: ['app'], permissions: { issues: 'read' } } }]);
+  const log = dk('logs', `${PREFIX}-broker`);
+  assert.match(log, /minted a GitHub App token for app with issues read, expiring at/);
+  assert.ok(!log.includes('ghs_minted') && !r.answer.includes('ghs_minted'));
+  plan = P({ tools: [], services: { gh: [{ methods: ['GET'], pathPrefix: '/repos/acme/other/issues' }] } });
+  calls = [req('/repos/acme/other/issues')];
+  serviceAuth = [];
+  assert.match((await run()).answer, /HTTP 502[\s\S]*GitHub refused an App token with HTTP 422: There is at least one repository/);
+  assert.deepEqual(serviceAuth, []);
 });
 
 test('services are limited to the plan and the secret stays in the broker', async () => {

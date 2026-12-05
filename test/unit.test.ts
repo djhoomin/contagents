@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { allowedService, badModelRequest } from '../broker/check.ts';
+import { allowedService, badModelRequest, githubScope, pem } from '../broker/check.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { openDb, prune } from '../src/db.ts';
 import { fromPi } from '../src/events.ts';
@@ -463,4 +463,21 @@ test('a key in the OS store wins over secrets.env, and moving it there removes i
   } finally {
     execFileSync('security', ['delete-generic-password', '-s', `contagents-${instance}`, '-a', 'A_KEY'], { stdio: 'ignore' });
   }
+});
+
+test('a GitHub App token covers only the repos and permissions the rules reach', () => {
+  const r = (pathPrefix: string, ...methods: string[]) => ({ methods, pathPrefix });
+  assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET')]), { repositories: ['app'], permissions: { issues: 'read' } });
+  assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET'), r('/repos/acme/app/issues', 'POST'), r('/repos/acme/web/pulls', 'GET')]),
+    { repositories: ['app', 'web'], permissions: { issues: 'write', pull_requests: 'read' } });
+  assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET'), r('/repos/acme/app/hooks', 'GET')]), { repositories: ['app'] }, 'an unknown path keeps the installation permissions');
+  assert.deepEqual(githubScope([r('/repos/acme/app', 'GET')]), { repositories: ['app'] });
+  assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET'), r('/search/issues', 'GET')]), {}, 'a rule outside one repo keeps every repo');
+});
+
+test('a private key on one line is rebuilt as a PEM', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+  assert.equal(pem(privateKey.replace(/\n/g, '\\n')), privateKey);
+  assert.equal(pem(privateKey.replace(/\n/g, '')), privateKey);
+  assert.equal(pem(privateKey), privateKey);
 });
