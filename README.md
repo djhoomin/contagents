@@ -224,6 +224,34 @@ The server offers three tools. `run` takes a query and an optional `continue`, a
 
 The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. The design is in [docs/design/mcp.md](docs/design/mcp.md).
 
+### Codex, Copilot and Grok Build
+
+Codex, GitHub Copilot and Grok Build, which used to be Cursor, add Contagents the same way, with the agent's token in an environment variable such as `CONTAGENTS_TOKEN`. Each one gives up on a tool call sooner than a long run takes, so raise its timeout above `runTimeoutMs`. What each client supports, with links to its docs, is in [docs/design/clients.md](docs/design/clients.md).
+
+For Codex, add this to `~/.codex/config.toml`. Codex doesn't let progress extend `tool_timeout_sec`, so it has to cover the whole run.
+
+```toml
+[mcp_servers.contagents]
+url = "http://127.0.0.1:8787/mcp"
+bearer_token_env_var = "CONTAGENTS_TOKEN"
+tool_timeout_sec = 660
+```
+
+For Copilot in VS Code, JetBrains or the Copilot CLI, add this to `~/.copilot/mcp-config.json` or a workspace `.mcp.json`. A call that sends progress stays alive for ten times `timeout`. A Business or Enterprise organization has to turn on the "MCP servers in Copilot" policy first.
+
+```json
+{ "mcpServers": { "contagents": { "type": "http", "url": "http://127.0.0.1:8787/mcp",
+  "headers": { "Authorization": "Bearer ${CONTAGENTS_TOKEN}" }, "tools": ["*"], "timeout": 120000 } } }
+```
+
+For Grok Build, add this to `~/.cursor/mcp.json`, or run `grok mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "Authorization: Bearer $CONTAGENTS_TOKEN"` for the `grok` terminal tool.
+
+```json
+{ "mcpServers": { "contagents": { "url": "http://127.0.0.1:8787/mcp", "headers": { "Authorization": "Bearer ${env:CONTAGENTS_TOKEN}" } } } }
+```
+
+The Copilot cloud agent, Codex cloud and Grok Build's cloud agents run on their vendor's machines, so they need the server's public https address (see [A public address for a team](#a-public-address-for-a-team)). For the Copilot cloud agent, save `Bearer <agent token>` as a repository secret named `COPILOT_MCP_CONTAGENTS_AUTH`, and add the server in the repository's Copilot cloud agent settings with `"headers": { "Authorization": "$COPILOT_MCP_CONTAGENTS_AUTH" }` and `"tools": ["run", "get_run"]`. It calls tools without asking anyone, so give it an agent principal with a narrow role. I haven't found a documented way to add an MCP server to Codex cloud.
+
 ### Signing in from Claude
 
 claude.ai, Claude Desktop and Claude Code can also sign a person in through the identity provider instead of using an agent token. Mark the provider they should use with `"mcp": true`.
