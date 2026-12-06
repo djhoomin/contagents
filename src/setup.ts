@@ -9,7 +9,7 @@ import { docker } from './docker.ts';
 import { configPath, home } from './home.ts';
 import { secretSource, storeName, storeProblem, writeSecret } from './secrets.ts';
 import { ROOT } from './images.ts';
-import { hashToken, loadConfig } from './policy.ts';
+import { hashToken, loadConfig, type Provider } from './policy.ts';
 
 async function ask(question: string, fallback = '', secret = false): Promise<string> {
   if (!process.stdin.isTTY) return fallback;
@@ -28,6 +28,13 @@ async function ask(question: string, fallback = '', secret = false): Promise<str
 // A container cannot use the host's own localhost.
 export const forContainer = (url: string) => url.replace(/^(https?:\/\/)(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/, '$1host.docker.internal');
 
+// Hosted providers that were checked with a real key. Any other OpenAI-compatible API can be named in the config file.
+const PRESETS: Record<string, Provider> = {
+  claude: { api: 'anthropic-messages', upstream: 'https://api.anthropic.com', keyEnv: 'ANTHROPIC_API_KEY' },
+  openai: { api: 'openai-responses', upstream: 'https://api.openai.com/v1', keyEnv: 'OPENAI_API_KEY' },
+  mistral: { api: 'mistral-conversations', upstream: 'https://api.mistral.ai', keyEnv: 'MISTRAL_API_KEY' },
+};
+
 // Replaces the file in one step, so a running server never reads half of it.
 function save(file: string, text: string) {
   writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
@@ -44,11 +51,20 @@ export async function setup(): Promise<boolean> {
   if (!existsSync(configPath())) {
     console.log(`\nCreating ${home()}.`);
     const c = JSON.parse(readFileSync(join(ROOT, 'config.example.json'), 'utf8'));
-    if ((await ask('Which models do you want, claude or local?', 'claude')).toLowerCase().startsWith('l')) {
+    const choice = (await ask(`Which model provider do you want, ${Object.keys(PRESETS).join(', ')} or local?`, 'claude')).toLowerCase();
+    if (choice.startsWith('l')) {
       const url = await ask('What is the base URL of the OpenAI-compatible server?', 'http://localhost:8000/v1');
       const model = await ask('What is the model name?', 'qwen');
       c.providers.local.upstream = forContainer(url);
       c.models = { planner: { provider: 'local', model }, agent: { provider: 'local', model } };
+    } else if (choice !== 'claude') {
+      if (!Object.hasOwn(PRESETS, choice)) throw new Error(`there is no provider "${choice}"`);
+      // Model names change too often for a default, so the provider's own list is the place to look.
+      const model = await ask(`Which ${choice} model should the agent use? The provider's model list has the names.`);
+      if (!model) throw new Error('a model name is needed');
+      const planner = await ask('Which model should the planner use? A smaller, faster one is enough.', model);
+      c.providers = { [choice]: PRESETS[choice], local: c.providers.local };
+      c.models = { planner: { provider: choice, model: planner }, agent: { provider: choice, model } };
     }
     const folder = resolve((await ask('Which folder may agents read?', join(homedir(), 'contagents-data'))).replace(/^~(?=\/|$)/, homedir()));
     mkdirSync(folder, { recursive: true });

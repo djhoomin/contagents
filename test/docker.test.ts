@@ -22,6 +22,7 @@ const traces: any[] = [], prompts = { planner: '', agent: '' };
 let plan: any, plan2: any, calls: { name: string; args: object }[] = [], calls2: typeof calls = [], planners = 0, agents = 0, hang = false, seenAuth: string[] = [], serviceAuth: string[] = [];
 // A GitHub App's key, and the token requests the fake GitHub received.
 const appKey = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+let modelChecks: string[] = [], stores: unknown[] = [];
 let mints: { signed: boolean; iss: string; url: string; body: any }[] = [];
 const fake = createServer(async (req, res) => {
   let b = '';
@@ -43,8 +44,10 @@ const fake = createServer(async (req, res) => {
     if (req.url === '/svc/ok/redirect') { res.writeHead(302, { location: '/svc/leaked' }); return res.end(); }
     return res.end('service says hi');
   }
+  if (req.url!.startsWith('/v1/models/')) { modelChecks.push(`${req.url} ${req.headers.authorization}`); return res.end('{}'); } // doctor checks the key and the model
   seenAuth.push(req.headers.authorization ?? '');
   const j = JSON.parse(b);
+  stores.push(j.store);
   const text = JSON.stringify(j.messages);
   const planner = text.includes('You choose the minimum access');
   const results = j.messages.filter((m: any) => m.role === 'tool');
@@ -242,6 +245,36 @@ test('a new service secret restarts the broker and reaches the next run, and wai
   } finally {
     hang = false;
     for (let i = 0; i < 20 && (await secret('real-service-key')).broker !== 'The broker restarted.'; i++) await new Promise((ok) => setTimeout(ok, 500));
+    delete config.principals.me.admin;
+    save();
+  }
+});
+
+test('a provider added on the models page gets its key, and the next run uses the new model without a restart', async () => {
+  config.principals.me.admin = true;
+  save();
+  const admin = async (method: string, path: string, body?: object) => {
+    const r = await fetch(`http://127.0.0.1:18787/v1/admin/${path}`, { method, headers: { authorization: 'Bearer tok' }, body: body && JSON.stringify(body) });
+    return { code: r.status, ...(await r.json() as any) };
+  };
+  const version = async () => (await admin('GET', 'config')).version;
+  try {
+    const added = await admin('PUT', 'models/providers/other', { provider: { api: 'openai-completions', upstream: config.providers.fake.upstream, keyEnv: 'OTHER_KEY' }, version: await version() });
+    assert.deepEqual([added.code, added.broker], [200, 'The broker restarted.'], JSON.stringify(added));
+    assert.equal((await admin('PUT', 'models/providers/other/key', { key: 'other-model-key' })).code, 200);
+    const models = { planner: config.models.planner, agent: { provider: 'other', model: 'big2' } };
+    assert.equal((await admin('PUT', 'models', { models, version: await version() })).code, 200);
+    [plan, calls, seenAuth, stores] = [P(), [], [], []];
+    const r = await run();
+    assert.equal(r.code, 200, JSON.stringify(r));
+    assert.deepEqual(seenAuth, ['Bearer real-model-key', 'Bearer other-model-key'], 'the planner keeps its provider and the agent uses the new one with its own key');
+    assert.deepEqual(stores, [undefined, undefined], 'only OpenAI\'s own API is sent its store field');
+    modelChecks = [];
+    assert.equal((await admin('GET', '../health')).ok, true, 'the setup checks pass with the new provider');
+    assert.ok(modelChecks.includes('/v1/models/big2 Bearer other-model-key'), `doctor checks the new key and model: ${modelChecks}`);
+  } finally {
+    await admin('PUT', 'models', { models: { planner: { provider: 'fake', model: 'small' }, agent: { provider: 'fake', model: 'big' } }, version: await version() });
+    await admin('DELETE', 'models/providers/other', { version: await version() });
     delete config.principals.me.admin;
     save();
   }

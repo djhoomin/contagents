@@ -126,11 +126,16 @@ export class Runner {
   async run(o: { id: string; image: string; model: ModelRef; plan: Plan; prompt: string; folders: Config['folders']; tools: Config['tools']; timeoutMs: number; signal: AbortSignal; agent: boolean; emit: Emit }): Promise<Outcome> {
     const name = `${this.prefix}-${o.id}`;
     const provider = this.config.providers[o.model.provider];
+    // The broker learns providers only when it starts, and the Models page restarts it, so this happens only after a hand edit.
+    if (!provider) throw new Error(`the broker does not know provider ${o.model.provider} yet, so restart the server`);
     // Reusing pi's built-in provider name keeps its model metadata for Claude.
     const piProvider = provider.api === 'anthropic-messages' ? 'anthropic' : o.model.provider;
+    const openai = URL.parse(provider.upstream)?.hostname === 'api.openai.com';
     const models = { providers: { [piProvider]: {
       baseUrl: `http://broker:8080/model/${o.model.provider}`, apiKey: '$CTA_TOKEN',
-      ...(provider.api === 'openai-completions' ? { api: provider.api, models: [{ id: o.model.model }] } : {}),
+      // pi picks OpenAI-only fields such as store from the base URL, which here is the broker's, so they are set from the real upstream. Mistral refuses store.
+      ...(provider.api === 'openai-completions' && { api: provider.api, models: [{ id: o.model.model, compat: { supportsStore: openai, supportsDeveloperRole: openai } }] }),
+      ...((provider.api === 'mistral-conversations' || provider.api === 'openai-responses') && { api: provider.api, models: [{ id: o.model.model }] }),
     } } };
     const token = sign(this.secret, { run: o.id, ...o.model, services: o.plan.services, exp: Date.now() + o.timeoutMs + 30_000 });
     const hasServices = Object.keys(o.plan.services).length > 0;

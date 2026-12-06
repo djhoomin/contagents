@@ -7,6 +7,7 @@ import { mock, test } from 'node:test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { allowedService, badModelRequest, githubScope, pem } from '../broker/check.ts';
+import { checkModel } from '../src/doctor.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { openDb, prune } from '../src/db.ts';
 import { fromPi } from '../src/events.ts';
@@ -164,6 +165,39 @@ test('model requests cannot use provider-side network features', () => {
   const oai = (url: string) => badModelRequest('openai-completions', '/chat/completions', 'm', { model: 'm', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url } }] }] });
   assert.ok(oai('http://x'));
   assert.equal(oai('data:image/png;base64,AA'), null);
+  // Mistral's own API sends thinking as a list of parts, and images as a plain data URL.
+  const mistral = (path: string, o: object = {}) => badModelRequest('mistral-conversations', path, 'm', { model: 'm', stream: true, max_tokens: 9, messages: [
+    { role: 'assistant', content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'hm' }] }, { type: 'text', text: 'hi' }] },
+    { role: 'user', content: [{ type: 'image_url', image_url: 'data:image/png;base64,AA' }] }], ...o });
+  assert.equal(mistral('/v1/chat/completions'), null);
+  assert.equal(mistral('/chat/completions'), 'this model endpoint is not allowed');
+  assert.equal(mistral('/v1/conversations'), 'this model endpoint is not allowed', 'the Conversations API runs connectors such as web search, so it stays closed');
+  assert.equal(mistral('/v1/chat/completions', { store: false }), 'field store is not allowed');
+  assert.equal(mistral('/v1/chat/completions', { tools: [{ type: 'web_search' }] }), 'provider tool web_search is not allowed');
+  // OpenAI's Responses API keeps state and runs hosted tools, so only the items pi sends pass, with nothing stored and no file fetched.
+  const responses = (o: object = {}, path = '/responses') => badModelRequest('openai-responses', path, 'm', { model: 'm', stream: true, store: false, include: ['reasoning.encrypted_content'], reasoning: { effort: 'medium' },
+    tools: [{ type: 'function', name: 'bash', parameters: {} }], input: [
+      { role: 'developer', content: 'be brief' },
+      { role: 'user', content: [{ type: 'input_text', text: 'hi' }, { type: 'input_image', detail: 'auto', image_url: 'data:image/png;base64,AA' }] },
+      { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'x' },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok', annotations: [] }], status: 'completed', id: 'msg_1' },
+      { type: 'function_call', call_id: 'c', name: 'bash', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'c', output: [{ type: 'input_text', text: 'done' }] }], ...o });
+  assert.equal(responses(), null);
+  assert.equal(responses({}, '/chat/completions'), 'this model endpoint is not allowed');
+  for (const [o, error] of [
+    [{ store: true }, 'OpenAI may not store the run'],
+    [{ previous_response_id: 'resp_1' }, 'field previous_response_id is not allowed'],
+    [{ conversation: 'conv_1' }, 'field conversation is not allowed'],
+    [{ background: true }, 'field background is not allowed'],
+    [{ tools: [{ type: 'web_search' }] }, 'provider tool web_search is not allowed'],
+    [{ tools: [{ type: 'mcp', server_url: 'https://x' }] }, 'provider tool mcp is not allowed'],
+    [{ include: ['file_search_call.results'] }, 'include may only ask for encrypted reasoning'],
+    [{ input: [{ type: 'item_reference', id: 'msg_1' }] }, 'input type item_reference is not allowed'],
+    [{ input: [{ role: 'user', content: [{ type: 'input_file', file_url: 'https://x/a.pdf' }] }] }, 'content type input_file is not allowed'],
+    [{ input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'https://x/a.png' }] }] }, 'images must be inline'],
+    [{ input: [{ type: 'function_call_output', call_id: 'c', output: [{ type: 'input_image', file_id: 'file_1' }] }] }, 'images must be inline'],
+  ] as const) assert.equal(responses(o), error, JSON.stringify(o));
 });
 
 test('fingerprints ignore order and change with the version', () => {
@@ -480,4 +514,23 @@ test('a private key on one line is rebuilt as a PEM', () => {
   assert.equal(pem(privateKey.replace(/\n/g, '\\n')), privateKey);
   assert.equal(pem(privateKey.replace(/\n/g, '')), privateKey);
   assert.equal(pem(privateKey), privateKey);
+});
+
+test('doctor tells a refused key from an unknown model, and sends each api its own auth header', async () => {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(`${req.url} ${req.headers['x-api-key'] ?? req.headers.authorization}`);
+    res.statusCode = req.headers.authorization === 'Bearer bad' ? 401 : req.url?.endsWith('/big') ? 200 : 404;
+    res.end('{}');
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  const at = `http://host.docker.internal:${(server.address() as AddressInfo).port}`;
+  try {
+    const openai = { api: 'openai-completions' as const, upstream: `${at}/v1`, keyEnv: 'K' };
+    assert.equal((await checkModel('o', openai, 'good', 'big')).ok, true, 'host.docker.internal is reached through this machine');
+    assert.match((await checkModel('o', openai, 'bad', 'big')).fix!, /refused K/);
+    assert.match((await checkModel('o', openai, 'good', 'nope')).fix!, /no model nope/);
+    assert.equal((await checkModel('c', { api: 'anthropic-messages', upstream: at, keyEnv: 'K' }, 'good', 'big')).ok, true);
+    assert.deepEqual(seen, ['/v1/models/big Bearer good', '/v1/models/big Bearer bad', '/v1/models/nope Bearer good', '/v1/models/big good']);
+  } finally { server.close(); }
 });

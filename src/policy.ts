@@ -12,7 +12,10 @@ export type Mode = 'ro' | 'rw';
 export const expandHome = (path: string) => path.replace(/^~(?=\/)/, homedir());
 // reads lists file extensions the package can open, so a plan that forgets it can be completed in code.
 export type Package = { manager: 'apt' | 'pip' | 'npm'; spec: string; description: string; reads?: string[] };
-export type Provider = { api: 'anthropic-messages' | 'openai-completions'; upstream: string; keyEnv?: string };
+// The APIs pi speaks that the broker knows how to check. OpenAI's newer models need Responses to use tools while they reason, and Mistral's own API
+// is needed for its models that think, whose replies the OpenAI-compatible one garbles.
+export const APIS = ['anthropic-messages', 'openai-completions', 'openai-responses', 'mistral-conversations'] as const;
+export type Provider = { api: typeof APIS[number]; upstream: string; keyEnv?: string };
 export type ModelRef = { provider: string; model: string };
 export type Service = {
   description: string; baseUrl: string; headers?: Record<string, string>;
@@ -108,8 +111,12 @@ export function loadConfig(file: string): Config {
   for (const key of ['providers', 'packages', 'folders', 'services', 'principals', 'roles', 'oidc'] as const)
     for (const n of Object.keys(c[key])) must(NAME.test(n), `${key} name "${n}" is invalid`);
   for (const [n, p] of Object.entries(c.providers)) {
-    must(['anthropic-messages', 'openai-completions'].includes(p.api), `provider ${n} has an unknown api`);
-    must(URL.canParse(p.upstream), `provider ${n} has an invalid upstream`);
+    must(APIS.includes(p.api), `provider ${n} has an unknown api`);
+    must(URL.canParse(p.upstream) && /^https?:$/.test(URL.parse(p.upstream)!.protocol), `provider ${n} has an invalid upstream`);
+    // CTA_HMAC signs the run tokens, so no provider may be handed a CTA_ variable as its key.
+    must(p.keyEnv === undefined || (typeof p.keyEnv === 'string' && /^[A-Za-z_]\w{0,63}$/.test(p.keyEnv) && !/^CTA_/i.test(p.keyEnv)), `provider ${n} needs a keyEnv of letters, digits and underscores that does not start with CTA_`);
+    // A key sent over plain http to another machine could be read on the way.
+    must(p.keyEnv === undefined || safeServiceUrl(p.upstream), `provider ${n} sends its key over plain http, so use https, or http on this machine`);
   }
   for (const which of ['planner', 'agent'] as const) {
     const m = c.models[which];
