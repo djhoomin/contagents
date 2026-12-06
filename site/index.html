@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<!-- tour checked against main at d8fbe4e on 2026-12-05 -->
+<!-- tour checked against main at 3a5ec9a on 2026-12-06 -->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -219,8 +219,8 @@ footer .wrap { display: grid; gap: 8px; border-top: 1px solid var(--line); paddi
       <div class="panel setup-notes">
         <ol>
           <li><strong>Setup checks the machine.</strong><span>It confirms Node, Docker and buildx, and that gVisor is present, so each agent gets its own kernel. It also warns about what is left to do, here the TLS proxy and rootless Docker.</span></li>
-          <li><strong>It asks five questions.</strong><span>These cover the model, the first folder agents may read, the address teammates will use, where keys are kept and the key itself.</span></li>
-          <li><strong>The key stays encrypted.</strong><span>Setup saves it as an encrypted systemd credential, so it never sits in a plain file. Only the broker gets it, and it adds the key to calls that a run is allowed to make, so agents never see it.</span></li>
+          <li><strong>It asks five questions.</strong><span>These cover the model provider, the first folder agents may read, the address teammates will use, where keys are kept and the key itself.</span></li>
+          <li><strong>The key stays encrypted.</strong><span>Setup saves it as an encrypted systemd credential, so it never sits in a plain file, and tries it on the provider so a wrong key shows up now and not on the first question. Only the broker gets it, and it adds the key to calls that a run is allowed to make, so agents never see it.</span></li>
           <li><strong>The service starts at boot.</strong><span>It runs as the engineer's own user, and linger starts it at boot without a login. It restarts after a crash and waits for Docker. The dashboard is ready for the admin token.</span></li>
         </ol>
       </div>
@@ -230,7 +230,7 @@ footer .wrap { display: grid; gap: 8px; border-top: 1px solid var(--line); paddi
   <section class="act" id="provision"><div class="wrap">
     <div class="act-head">
       <h2>Give each role a ceiling</h2>
-      <p class="lede">The admin lists folders, services and packages once, then sets what each role may use. People sign in with the company's identity provider, and their groups pick their roles. A coding agent gets its own entry and an owner who approves anything extra. People can also add Contagents to Claude on the web or the desktop app and sign in there as themselves, with an identity provider that supports it. Select a row to see its config.</p>
+      <p class="lede">The admin picks the model provider on the Models page, which can be Claude, OpenAI, Mistral or a model on the company's own hardware, with a different model for planning and for the work if they like. They list folders, services and packages once, then set what each role may use. People sign in with the company's identity provider, and their groups pick their roles. A coding agent gets its own entry and an owner who approves anything extra. People can also add Contagents to Claude on the web or the desktop app and sign in there as themselves, with an identity provider that supports it. Select a row to see its config.</p>
     </div>
     <div class="two">
       <div class="panel matrix-scroll">
@@ -298,7 +298,7 @@ const TERM = [
   ['o', 'Checking this machine.'],
   ['g', '✓ Node 24.4.0'], ['g', '✓ not running as root'], ['g', '✓ Docker 28.3.2'], ['g', '✓ Docker has buildx'],
   ['o', ''], ['o', 'Creating /home/ops/.contagents.'],
-  ['q', 'Which models do you want, claude or local? [claude] ', 'a', 'claude'],
+  ['q', 'Which model provider do you want, claude, openai, mistral or local? [claude] ', 'a', 'claude'],
   ['q', 'Which folder may agents read? [/home/ops/contagents-data] ', 'a', '/srv/finance'],
   ['q', 'Which https address will teammates use? Leave it empty if only this machine uses Contagents. ', 'a', 'https://agents.acme.internal'],
   ['q', 'Where should keys be kept, systemd or file? [systemd] ', 'a', 'systemd'],
@@ -310,6 +310,7 @@ const TERM = [
   ['o', '! the dashboard answers at https://agents.acme.internal'],
   ['d', '    Check that the TLS proxy runs and forwards to this server with the original host name, as the README describes.'],
   ['g', '✓ every principal has a token'], ['g', '✓ /home/ops/.contagents/token is private'], ['g', '✓ ANTHROPIC_API_KEY is set, in a systemd credential'],
+  ['g', '✓ provider claude accepts ANTHROPIC_API_KEY and has model claude-haiku-5-5'], ['g', '✓ provider claude accepts ANTHROPIC_API_KEY and has model claude-sonnet-5-5'],
   ['o', '! Docker is rootless, which suits a shared host'],
   ['d', '    Teammates reach this server, and a server that can use root Docker can become root on this host. Switch to rootless Docker as the README describes under "Rootless Docker and SELinux".'],
   ['g', '✓ folder data (container check waits for the first serve)'],
@@ -373,7 +374,7 @@ const CFG = {
 }`],
   tom: ['engineer', 'Tom may read and comment on issues in acme/app.', `"services": {
   "github": { "url": "https://api.github.com",
-              "auth": "GITHUB_TOKEN" }
+              "githubApp": { "appId": 6031, "installationId": 4417 } }
 },
 "roles": {
   "engineer": {
@@ -450,7 +451,7 @@ const S = [
       ['image', '+2.0s', 'Image from the hot store, 0.2s'],
       ['agent', '+2.2s', 'Agent started on an isolated network'],
       ['agent', '+3.5s', 'bash  curl "$BROKER/github/repos/acme/app/issues?state=open&per_page=100"'],
-      ['broker', '+3.9s', 'GET api.github.com/repos/acme/app/issues 200. The broker added GITHUB_TOKEN.'],
+      ['broker', '+3.9s', 'GET api.github.com/repos/acme/app/issues 200. The broker added a GitHub App token for acme/app that expires within the hour.'],
       ['answer', '+8.1s', 'Answered. Container and network removed.'],
     ],
     status: ['ok', 'Answered in 8.1s, $0.02'],
@@ -492,7 +493,7 @@ const S = [
       ['image', '+41.2s', 'Image from the hot store, 0.2s'],
       ['agent', '+41.4s', 'Agent started on an isolated network'],
       ['agent', '+42.3s', 'read  /work/tickets/412.md'],
-      ['broker', '+44.0s', 'POST api.github.com/repos/acme/app/issues/412/comments 201. The broker added GITHUB_TOKEN.'],
+      ['broker', '+44.0s', 'POST api.github.com/repos/acme/app/issues/412/comments 201. The broker added a GitHub App token for acme/app that expires within the hour.'],
       ['answer', '+45.2s', 'Answered. Container and network removed.'],
     ],
     status: ['wait', 'Waiting for approval'],
