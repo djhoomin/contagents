@@ -3,9 +3,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { docker, quiet } from './docker.ts';
 import { configPath } from './home.ts';
-import { secretSource, storeName, storeProblem } from './secrets.ts';
+import { readSecret, secretSource, storeName, storeProblem } from './secrets.ts';
 import { ROOT, baseFingerprint, baseRepo } from './images.ts';
-import { loadConfig, type Config } from './policy.ts';
+import { loadConfig, type Config, type Provider } from './policy.ts';
 
 export type Check = { ok: boolean; what: string; fix?: string; warn?: boolean };
 const linux = process.platform === 'linux';
@@ -62,6 +62,12 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
     const from = secretSource(dirname(file), c.instance, n);
     out.push({ ok: !!from, what: from ? `${n} is set, in ${storeName[from]}` : `${n} is set`, fix: c.secretStore === 'file' ? `Add ${n}=... to ${secrets}, with no quotes.` : `Save ${n} in ${storeName[c.secretStore]} as the README describes under "Keys".` });
   }
+  // Each key is tried on its own provider by looking up the chosen model, so a wrong key or model name shows up before the first run.
+  for (const [n, p] of Object.entries(c.providers)) {
+    const key = p.keyEnv && readSecret(dirname(file), c.instance, p.keyEnv);
+    if (!key) continue;
+    for (const model of new Set([c.models.planner, c.models.agent].filter((m) => m.provider === n).map((m) => m.model))) out.push(await checkModel(n, p, key, model));
+  }
   const base = `${baseRepo(c.instance)}:${baseFingerprint()}`;
   const haveBase = !!(await quiet(['image', 'inspect', '-f', 'ok', base]));
   const security = await quiet(['info', '-f', '{{json .SecurityOptions}}']), rootless = security.includes('name=rootless');
@@ -81,6 +87,19 @@ export async function checkConfig(file = configPath()): Promise<Check[]> {
     out.push({ ok: seen !== '' && (Number(seen) > 0) === expected > 0, what: `containers can see folder ${n}`, fix: `Docker cannot see ${f.path}. Colima and Docker Desktop share your home folder, so move it there.` });
   }
   return out;
+}
+
+export async function checkModel(name: string, p: Provider, key: string, model: string): Promise<Check> {
+  const claude = p.api === 'anthropic-messages';
+  // The config names the address containers use, and this check runs on the host.
+  const url = `${p.upstream.replace('//host.docker.internal', '//127.0.0.1').replace(/\/$/, '')}${p.api === 'anthropic-messages' || p.api === 'mistral-conversations' ? '/v1' : ''}/models/${encodeURIComponent(model)}`;
+  const headers: Record<string, string> = claude ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : { authorization: `Bearer ${key}` };
+  const r = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  const what = `provider ${name} accepts ${p.keyEnv} and has model ${model}`;
+  if (r?.ok) return { ok: true, what };
+  if (r?.status === 401 || r?.status === 403) return { ok: false, what, fix: `The provider refused ${p.keyEnv}. Save a working key, with "contagents setup" or on the Models page.` };
+  if (r?.status === 404) return { ok: false, what, fix: `The provider has no model ${model}. Check the name in its model list and change it on the Models page.` };
+  return { ok: false, warn: true, what, fix: r ? `The provider replied ${r.status}, so this could not be checked.` : `${p.upstream} did not answer, so this could not be checked.` };
 }
 
 export function report(checks: Check[]): boolean {

@@ -67,7 +67,19 @@ contagents run "What is in my data folder?"
 
 To use GitHub, edit the `triager` role in `~/.contagents/config.json`, add it to a principal, and save `GITHUB_TOKEN` as described under [Keys](#keys), or use a [GitHub App](#github-app-tokens) so each run gets a token that expires within an hour.
 
-Role, principal, folder and package changes apply to the next request. Services and secrets saved on the Services page apply to the next run, because saving restarts the broker. When runs are active, the secret is saved and the page asks you to save it again once they finish. Provider, model and limit changes, and services or secrets edited in the files, need a restart. To use a local OpenAI-compatible server, choose `local` in setup or point `models` at the `local` provider.
+Role, principal, folder and package changes apply to the next request. Services and secrets saved on the Services page apply to the next run, because saving restarts the broker. When runs are active, the secret is saved and the page asks you to save it again once they finish. Providers, keys and models saved on the Models page apply to the next run in the same way. Limit changes, and providers, services or secrets edited in the files, need a restart.
+
+### Model providers
+
+Setup asks which provider the planner and the agent should use, and offers Claude, OpenAI, Mistral and a local OpenAI-compatible server such as vLLM or Ollama. For a hosted provider it fills in the address and the key name, asks which models to use and saves the key in the configured store, and the Models page in the dashboard does the same later, so a team can move to another provider or try a different model for the agent without touching the file. The planner only picks the access for each run, so a smaller and faster model is usually enough there.
+
+| Provider | API | Base URL | Key | Checked |
+|---|---|---|---|---|
+| Claude | `anthropic-messages` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | 2026-12-06 |
+| OpenAI | `openai-responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 2026-12-06 |
+| Mistral | `mistral-conversations` | `https://api.mistral.ai` | `MISTRAL_API_KEY` | 2026-12-06 |
+
+OpenAI uses its Responses API, because its newer models refuse tools while they reason on Chat Completions. The broker lets through only the input pi sends there, so OpenAI never stores the run, fetches a file or runs its hosted tools such as web search or remote MCP. Mistral has its own API because its models that think send their thinking in a form the OpenAI one can't read, and the broker allows only its chat completions endpoint, so Mistral's built-in connectors such as web search stay out of reach. Any other provider with an OpenAI-compatible Chat Completions API should work the same way when you add it on the Models page, but I've only checked the ones in the table. The broker refuses request fields it doesn't know, so a provider that needs other fields fails with a clear error in the run's timeline. A provider with a key must use https, or plain http to this machine, so a key never crosses a network unencrypted. `contagents doctor` asks each provider for the chosen model with its key, so a wrong key or a misspelled model name shows up there and not on the first run.
 
 ### Keys
 
