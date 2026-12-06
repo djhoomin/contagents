@@ -60,9 +60,12 @@ td.query { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-sp
 .setup-form { display: grid; gap: 12px; max-width: 640px; }
 .setup-form fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; }
 .setup-form legend { font-weight: 600; }
+.setup-form fieldset > label:not(.check) + label:not(.check) { margin-top: 12px; }
 .check { display: inline-flex; gap: 6px; align-items: center; font-weight: normal; margin-right: 12px; }
 .check input { width: auto; }
 select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+/* A label that wraps its control puts the control on its own line, as the inputs already are. */
+label:not(.check) > :is(input, select, textarea) { display: block; margin-top: 4px; font-weight: normal; }
 .notice { border: 1px solid var(--bad); border-radius: 6px; padding: 8px 12px; margin: 0 0 16px; }
 .ok-text { color: var(--ok); }
 @media (max-width: 640px) {
