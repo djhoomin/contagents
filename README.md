@@ -244,11 +244,21 @@ For Copilot in VS Code, JetBrains or the Copilot CLI, add this to `~/.copilot/mc
   "headers": { "Authorization": "Bearer ${CONTAGENTS_TOKEN}" }, "tools": ["*"], "timeout": 120000 } } }
 ```
 
-For Grok Build, add this to `~/.cursor/mcp.json`, or run `grok mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "Authorization: Bearer $CONTAGENTS_TOKEN"` for the `grok` terminal tool.
+For the `grok` terminal tool, add this to `~/.grok/config.toml`. `grok mcp add --header` would write the token itself into that file.
+
+```toml
+[mcp_servers.contagents]
+url = "http://127.0.0.1:8787/mcp"
+bearer_token_env_var = "CONTAGENTS_TOKEN"
+```
+
+For the Grok Build desktop app, add this to `~/.cursor/mcp.json`.
 
 ```json
 { "mcpServers": { "contagents": { "url": "http://127.0.0.1:8787/mcp", "headers": { "Authorization": "Bearer ${env:CONTAGENTS_TOKEN}" } } } }
 ```
+
+Each client reads `CONTAGENTS_TOKEN` when it starts, so export it in the terminal you start the client from. Without it, Copilot leaves the server out without saying why, and Grok tries to sign in through the identity provider, which refuses it. Grok keeps a background process that holds on to the old environment, so run `grok leader kill` after you set the variable. Give the token to an agent principal with an owner, because only an agent's owner approves its extra access, and a principal without an owner approves its own. A client that runs on your machine can still use your own credentials, such as a signed-in `gh`, to do part of a task outside Contagents, so ask it to do the whole task through the `run` tool.
 
 The Copilot cloud agent, Codex cloud and Grok Build's cloud agents run on their vendor's machines, so they need the server's public https address (see [A public address for a team](#a-public-address-for-a-team)). For the Copilot cloud agent, save `Bearer <agent token>` as a repository secret named `COPILOT_MCP_CONTAGENTS_AUTH`, and add the server in the repository's Copilot cloud agent settings with `"headers": { "Authorization": "$COPILOT_MCP_CONTAGENTS_AUTH" }` and `"tools": ["run", "get_run"]`. It calls tools without asking anyone, so give it an agent principal with a narrow role. I haven't found a documented way to add an MCP server to Codex cloud.
 
