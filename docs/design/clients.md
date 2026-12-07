@@ -1,6 +1,6 @@
 # MCP clients other than Claude
 
-This note records what Codex, GitHub Copilot and Grok Build (formerly Cursor) need to call Contagents over MCP, for issue #104. I read each client's own docs, changelogs and, for Codex, its source on 6 December 2026. Most of these pages show no date, so the date of the newest changelog entry is given where there is one. Anything the docs don't settle is marked **(unverified)** and is listed under [What only a live test can settle](#what-only-a-live-test-can-settle).
+This note records what Codex, GitHub Copilot and Grok Build (formerly Cursor) need to call Contagents over MCP, for issue #104. I read each client's own docs, changelogs and, for Codex, its source on 6 December 2026, and then tested the three terminal clients against a local server on 6 and 7 December, as described under [Live test](#live-test). Most of these pages show no date, so the date of the newest changelog entry is given where there is one. Anything that neither the docs nor the test settle is marked **(unverified)**.
 
 ## Summary
 
@@ -19,7 +19,7 @@ Every client except the Copilot CLI documents only the older `initialize` handsh
 | Remote HTTP | Yes | Yes | Yes | Yes | Yes |
 | Protocol | Handshake, 2026-07-28 behind a flag | CLI falls back from discovery to the handshake (inferred) | 2025-11-25 cited | Not stated | Not stated |
 | Fixed header | `bearer_token_env_var` | `headers` with `${VAR}` | `headers` with a `COPILOT_MCP_` secret | `headers` with `${env:VAR}` | `--header` or `bearer_token_env_var` |
-| Person sign-in | CIMD, then DCR, or a registered client, with `oauth_resource` | VS Code CIMD, then DCR. CLI DCR or `oauthClientId` | Not supported | DCR or a registered client | DCR (inferred) |
+| Person sign-in | CIMD, then DCR, or a registered client, with `oauth_resource` | VS Code CIMD, then DCR. CLI DCR or `oauthClientId` | Not supported | DCR or a registered client | DCR, seen in the test |
 | Tool timeout | `tool_timeout_sec`, 300 s in the code, progress ignored | `timeout`, 30 s or 180 s by default, progress extends it to ten times | Not documented | Not documented | `tool_timeout_sec`, 6000 s |
 | Large results | Per-tool token limit | Over 20 KiB not passed to the model | Not documented | Not documented | Over 20,000 bytes saved to a file |
 | Reaches a private server | Yes, it runs locally | Yes, it runs locally | Only from a self-hosted runner or Azure private networking | Desktop yes, cloud agents no | Yes, it runs locally |
@@ -54,11 +54,22 @@ Grok Build's cloud agents read only servers configured on the web or for the tea
 
 The `grok` terminal tool reads `~/.grok/config.toml`, takes `grok mcp add --transport http` with `--header`, and also reads `.cursor/mcp.json` and `.mcp.json` ([MCP servers](https://docs.grok.com/build/features/mcp-servers)). Its `tool_timeout_sec` defaults to 6000 seconds, and results over 20,000 bytes are cut and saved to a file. It stores OAuth tokens in plain text in `~/.grok/mcp_credentials.json`, so an agent token in an environment variable is the safer choice there too.
 
-## What only a live test can settle
+## Live test
 
-- Which protocol each client really speaks with Contagents, and whether any sends an `Origin` header that the endpoint refuses.
-- Whether VS Code, Grok Build and the CLIs send a `progressToken`, and whether a twelve-minute run survives with the settings above.
-- Whether the dashboard link in a `needs_access` result reaches the person, which depends on each model repeating it.
-- Whether Grok Build's desktop sign-in clashes with Contagents on port 8787.
+On 6 and 7 December 2026 I set up Codex CLI 0.174.0, Copilot CLI 1.0.121 on Copilot Free and the `grok` terminal tool 2.0.13 against my own server on 127.0.0.1:8787, each with the settings in the README and the token of an agent principal with the analyst and triager roles, in an environment variable. I asked each of them to list the files in a reports folder, to run `sleep 400` and then `date`, and to read the newest report and open a GitHub issue that summarises it, which pairs a private folder with a service that can send data out and so needs the owner's approval.
 
-The check in #104 covers these. It sets up each client against a local server with an agent principal, asks one question that runs, one that stops for approval and one that takes longer than five minutes, and records what happens here.
+| | Codex | Copilot | Grok |
+|---|---|---|---|
+| A short run | Answered | Answered | Answered |
+| A run of about seven minutes | Answered after 412 s with `tool_timeout_sec = 660` | Answered after 409 s with `timeout` at 120 s, so progress extended it | Answered after 409 s with the default timeout |
+| Access that needs approval | Showed the dashboard link and waited | Showed the link and waited, once asked to do the whole task through `run` | Showed the link and waited |
+| After the owner approved | Finished the task | Finished the task | Finished the task |
+
+None of them was refused for its `Origin` header. Four things came up that the docs don't mention.
+
+- Each client reads the token's variable when it starts. When the variable wasn't set, Copilot showed no MCP servers at all and gave no reason, and Grok fell back to signing in, registered through DCR and was refused by Keycloak's client scope policy. Grok also keeps a background process that holds on to the old environment until `grok leader kill`.
+- Copilot first split the approval task. It read the report through `run` and then opened the issue itself with my signed-in `gh`, so Contagents never saw a plan that needed approval. A client on the person's own machine can always do that with the person's own credentials.
+- Grok read `~/.contagents/config.json` with its own file tools, when a run came back `insufficient_access`, and told me which role to add. A client on the server's machine can read the config, though not change what the server grants.
+- I first gave the clients a principal without an owner, which the server treats as a person, so its own token approved its runs. The approval worked as designed only once the principal had me as its owner.
+
+The test didn't cover person sign-in, which #108 tracks, the Grok Build desktop app and its port 8787 callback, VS Code, or the cloud agents, which need a public address. Which protocol version each client spoke is also still open, because the server doesn't log it.
