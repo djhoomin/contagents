@@ -1,0 +1,21 @@
+name: Feature request
+description: Something you'd like Contagents to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description: Describe the task or question, and who on your team would use it.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What happens today
+      description: How you work around it now, or where Contagents stops you.
+  - type: textarea
+    id: access
+    attributes:
+      label: Access it would need
+      description: Any folders, tools, packages or services a run would need, so we can talk about keeping it least privilege.

@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in Contagents doesn't work the way the README says.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting this. Please don't paste keys, tokens or the contents of secrets.env, and remove any host names or paths you'd rather keep private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `git describe --tags --always` in your clone.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Docker
+      description: For example macOS 15 with Colima and Docker 28.3, or Ubuntu 24.04 with Docker 28.3.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of contagents doctor
+      description: It checks the machine and the config and never prints a key.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or the run's timeline
+      description: Anything relevant from `contagents service logs` or the run in the dashboard.
+      render: text
