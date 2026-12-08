@@ -55,9 +55,11 @@ flowchart LR
 
 ## Set up
 
-You need Node 24 or newer and Docker 28 or newer with the buildx plugin, on macOS or Linux. On Ubuntu, `sudo apt install docker.io docker-buildx` gives you Docker, but the `nodejs` package may be older than 24, so take Node from [nodejs.org](https://nodejs.org) instead. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and Docker with SELinux enforcement also work, as described under [Rootless Docker and SELinux](#rootless-docker-and-selinux).
+You need Node 24 or newer and Docker 28 or newer with the buildx plugin, on macOS or Linux. On Ubuntu, `sudo apt install docker.io docker-buildx` gives you Docker, and `sudo usermod -aG docker $USER` followed by logging out and in lets you use it without sudo, which is the same as giving you root. The `nodejs` package may be older than 24, so take Node from [nodejs.org](https://nodejs.org) instead. On macOS, keep this project and every granted folder inside your home folder, because Colima and Docker Desktop share only that by default. Rootless Docker and Docker with SELinux enforcement also work, as described under [Rootless Docker and SELinux](#rootless-docker-and-selinux).
 
 ```sh
+git clone https://github.com/djhoomin/contagents
+cd contagents
 ./install.sh
 contagents service install
 contagents run "What is in my data folder?"
