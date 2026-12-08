@@ -106,7 +106,8 @@
         el('fieldset', {}, el('legend', {}, 'Folders'),
           folders.length ? folders.map(([f, s]) => el('div', { class: 'sub-row' }, el('span', { class: 'mono' }, f), s)) : el('p', { class: 'hint' }, 'No folders.'),
           subs, el('button', { type: 'button', class: 'secondary', onclick: () => addSub() }, 'Add subfolder')),
-        el('div', {}, el('button', { type: 'submit' }, 'Save role')));
+        el('div', {}, el('button', { type: 'submit' }, 'Save role'), ' ',
+          roleName ? el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); edit(''); } }, 'Cancel') : null));
         editor.replaceChildren(el('h2', {}, roleName ? `Edit ${roleName}` : 'New role'), form);
       };
 
