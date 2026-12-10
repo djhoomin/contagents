@@ -1,0 +1,7 @@
+# Generated release notes put pull requests labelled "upgrade step" first, so anything an upgrade needs by hand is seen.
+changelog:
+  categories:
+    - title: Before you upgrade
+      labels: [upgrade step]
+    - title: Changes
+      labels: ['*']

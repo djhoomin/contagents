@@ -29,14 +29,17 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the upgrade test starts from the latest v* tag
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: node --test test/docker.test.ts
+      - run: node --test test/docker-upgrade.test.ts
       - name: Check that the suite left nothing behind
         if: always()
         run: |
-          left=$(docker ps -aq --filter name=contagents-test; docker network ls -q --filter name=contagents-test; docker ps -aq --filter label=contagents.run=test)
+          left=$(docker ps -aq --filter name=contagents-test --filter name=contagents-upgrade; docker network ls -q --filter name=contagents-test --filter name=contagents-upgrade; docker ps -aq --filter label=contagents.run=test --filter label=contagents.run=upgrade)
           if [ -n "$left" ]; then docker ps -a; docker network ls; echo "The Docker suite left containers or networks behind."; exit 1; fi
