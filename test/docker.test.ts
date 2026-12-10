@@ -542,12 +542,13 @@ test('uploaded files reach only their own conversation, read-only, and are check
   assert.equal(first.code, 200, JSON.stringify(first));
   assert.match(first.answer, /north,120/);
   assert.match(first.answer, /Read-only file system|Permission denied/);
-  assert.match(prompts.planner, /Files the caller uploaded with this question/);
+  assert.match(prompts.planner, /Files the caller uploaded in this conversation: q3_sales\.csv/);
   assert.match(prompts.agent, /Files attached to this request: \\?"\/work\/upload\/q3_sales\.csv\\?"\./, 'the agent is told the file by name, with the space replaced');
   plan = P({ folders: { upload: 'ro' } });
   calls = [bash('cat /work/upload/q3_sales.csv')];
   const next = await post({ query: `and again? ${++queries}`, continue: first.run_id });
   assert.match(next.answer, /north,120/, 'a follow-up sees the upload');
+  assert.match(prompts.planner, /uploaded in this conversation: q3_sales\.csv/, 'the follow-up planner is told the earlier file by name');
   calls = [];
   assert.equal((await run()).code, 403, 'another conversation has no upload to read');
   for (const bad of [[{ name: 'a b.csv', data: '' }, { name: 'a_b.csv', data: '' }], [{ name: '../x.csv', data: '' }], [{ name: 'run.sh', data: '' }], Array(6).fill(files[0]), 'x'])
