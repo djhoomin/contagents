@@ -94,7 +94,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
   const uploadDir = (conversation: string) => join(uploads, conversation);
   // The upload folder is added to the config and the grants of its own conversation only, so other runs never see it.
   const withUpload = (c: Config, conversation: string) => {
-    if (existsSync(uploadDir(conversation))) c.folders[UPLOAD] = { path: uploadDir(conversation), description: 'Files the caller uploaded with this question' };
+    // The names let the planner pick this folder for a follow-up that refers to an earlier attachment.
+    if (existsSync(uploadDir(conversation))) c.folders[UPLOAD] = { path: uploadDir(conversation), description: `Files the caller uploaded in this conversation: ${readdirSync(uploadDir(conversation)).slice(0, 20).join(', ')}` };
     return c;
   };
   const grantsWith = (c: Config, who: Who): Grants => {
