@@ -106,6 +106,10 @@ read -rs KEY && printf %s "$KEY" | systemd-creds encrypt --user --name=ANTHROPIC
 
 On Linux, run `sudo loginctl enable-linger $USER` if the server should start at boot without a login.
 
+## Upgrading
+
+To move to a new release, run `git pull` in your clone, or `git checkout` the release's tag, and then `contagents service install` to restart the server on the new code. Your config, keys, past runs and schedules stay where they are, and the database adds anything new it needs when the server starts. Read the release notes first, because anything an upgrade needs you to do by hand is listed at the top under "Before you upgrade". Every night CI starts the latest release on a fresh home, asks it a question and then starts main on that same home, so an upgrade that would lose your runs or refuse your config fails there before it reaches a release.
+
 ## Sandboxing agents with gVisor
 
 Plain containers share the host kernel, so a kernel exploit inside an agent would escape. [gVisor](https://gvisor.dev) gives each agent its own kernel in user space. Agent and planner containers use it when the config has `"runtime": "runsc"`. The broker and the image store stay on plain Docker, because they run only our code. Setup adds the line for a new config when Docker has gVisor, and `contagents doctor` checks that the runtime exists.
