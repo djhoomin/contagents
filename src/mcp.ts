@@ -38,7 +38,7 @@ export const TOOL_LIST = [
     }, required: ['status'] } },
 ];
 
-type Context = { base: string; approvalMs: number; start: Start; db: Db; authenticate: (token: string) => Promise<Who | null>; metadata?: string };
+type Context = { base: string; approvalMs: number; start: Start; db: Db; authenticate: (token: string) => Promise<Who | null>; allowed?: (who: Who) => boolean; metadata?: string };
 class Fault extends Error {
   http: number; code: number; data?: object;
   constructor(http: number, code: number, message: string, data?: object) { super(message); this.http = http; this.code = code; this.data = data; }
@@ -59,6 +59,7 @@ export async function mcp(req: IncomingMessage, res: ServerResponse, ctx: Contex
   const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
   const who = token ? await ctx.authenticate(token) : null;
   if (!who) return reply(401, { error: 'invalid credential' }, { 'www-authenticate': ctx.metadata ? `Bearer resource_metadata="${ctx.metadata}"` : 'Bearer' });
+  if (ctx.allowed && !ctx.allowed(who)) return reply(403, { error: 'none of your groups has a role here' });
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) { if ((size += c.length) > BODY_LIMIT) return reply(413, { error: 'the body is too large, so send up to 10 MB of files' }, { connection: 'close' }); chunks.push(c); }

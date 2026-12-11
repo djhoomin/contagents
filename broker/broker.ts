@@ -21,7 +21,7 @@ async function appToken(run: string, name: string, s: any, rules: any): Promise<
   for (const [k, v] of minted) if (v.exp < Date.now()) minted.delete(k);
   const have = minted.get(`${run} ${name}`);
   if (have && have.exp > Date.now() + 60_000) return { token: have.token, note: '' };
-  const { appId, installationId, keyEnv } = s.auth.githubApp, key = own(keys, keyEnv);
+  const { appId, installationId, keyEnv } = s.auth.githubApp, key = !/^CTA_/i.test(String(keyEnv ?? '')) ? own(keys, keyEnv) : undefined;
   if (!key) return { error: `${keyEnv} is not set` };
   const now = Math.floor(Date.now() / 1000), part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const unsigned = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({ iat: now - 60, exp: now + 540, iss: String(appId) })}`;
@@ -75,7 +75,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     base = p.upstream;
     for (const h of ['anthropic-version', 'anthropic-beta']) if (req.headers[h]) headers[h] = String(req.headers[h]);
     if (p.keyEnv) {
-      const key = own(keys, p.keyEnv);
+      const key = !/^CTA_/i.test(p.keyEnv) ? own(keys, p.keyEnv) : undefined;
       if (!key) return refuse(502, `${p.keyEnv} is not set`);
       if (p.api === 'anthropic-messages') headers['x-api-key'] = key; else headers.authorization = `Bearer ${key}`;
     }
@@ -90,7 +90,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
       headers[s.auth.header] = (s.auth.prefix ?? '') + t.token;
       note = t.note;
     } else if (s.auth) {
-      const key = own(keys, s.auth.secretEnv);
+      const key = !/^CTA_/i.test(String(s.auth.secretEnv ?? '')) ? own(keys, s.auth.secretEnv) : undefined;
       if (!key) return refuse(502, `${s.auth.secretEnv} is not set`);
       headers[s.auth.header] = (s.auth.prefix ?? '') + key;
     }

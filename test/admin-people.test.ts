@@ -62,4 +62,7 @@ test('a token is replaced once and a revoked principal stops working', async () 
   const audit = JSON.stringify(db.prepare('SELECT * FROM config_changes').all());
   assert.ok(!audit.includes(r.body.token) && !audit.includes(hashToken(r.body.token)) && !audit.includes(hashToken('m')), 'replacing and revoking record no token or hash');
   assert.match((await call('DELETE', '/v1/admin/principals/boss')).body.error, /only be changed in the config file/, 'an admin is removed only in the file');
+  const rekeyAdmin = await call('POST', '/v1/admin/principals/boss/token');
+  assert.deepEqual([rekeyAdmin.code, /only be changed in the config file/.test(rekeyAdmin.body.error)], [400, true], 'an admin token is replaced only in the file');
+  assert.equal(file().principals.boss.tokenSha256, hashToken('b'));
 });

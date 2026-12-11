@@ -8,7 +8,7 @@ import { openDb, prune } from './db.ts';
 import { stored, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { addReaders, parsePlan, plannerPrompt } from './planner.ts';
-import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, type Config, type Grants, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
+import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, type Config, type Grants, type Mode, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
 import { BadToken, claimedIssuer, discover, loginFinish, loginStart, redeem, refresh, verifyJwt } from './oidc.ts';
 import { Runner } from './runner.ts';
 import { exporter } from './telemetry.ts';
@@ -144,6 +144,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
   }, 60_000);
 
   async function handle(id: string, who: Who, query: string, signal: AbortSignal, stream: Emit, approved?: Approval, session?: string, files?: Upload[]) {
+    if (!known(loadConfig(configFile), who)) return { code: 403, body: { run_id: id, status: 'denied', error: 'this credential was revoked' } };
     const conversation = session ?? id;
     if (files?.length) {
       mkdirSync(uploadDir(conversation), { recursive: true, mode: 0o700 });
@@ -155,8 +156,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
     let seq = 0;
+    const MAX_STORED_EVENTS = 1000;
     const emit: Emit = (e) => {
-      if (stored(e)) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
+      if (stored(e) && (seq < MAX_STORED_EVENTS || e.type === 'broker')) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
       stream(e);
     };
     let retry: { first: Plan; missing: string } | undefined, cacheKey = '', cached = false;
@@ -177,6 +179,14 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const turns = session ? (db.prepare("SELECT query, detail FROM runs WHERE principal = ? AND (session = ? OR id = ?) AND status = 'ok' ORDER BY at DESC LIMIT 5")
       .all(principal, session, session) as { query: string; detail: string }[]).reverse().map((t) => ({ question: t.query, answer: String(JSON.parse(t.detail).answer ?? '').slice(0, 4000) })) : [];
     const history = turns.length ? JSON.stringify(turns) : '';
+    // Any private folder read earlier in this conversation can flow into this turn through its history, so dataFlow tracks it too.
+    const priorFolders: Record<string, Mode> = {};
+    if (session) {
+      const rows = db.prepare("SELECT plan FROM runs WHERE principal = ? AND (session = ? OR id = ?) AND status = 'ok' AND plan IS NOT NULL")
+        .all(principal, session, session) as { plan: string }[];
+      for (const r of rows) for (const [f, m] of Object.entries((JSON.parse(r.plan) as Plan).folders ?? {}))
+        if (priorFolders[f] !== 'rw') priorFolders[f] = m;
+    }
     try {
       for (const turn of ['', '-e']) {
         const config = load();
@@ -221,11 +231,11 @@ export async function startServer(configFile: string, log: (line: string) => voi
           const adds = additions(retry.first, plan);
           if (!(e instanceof NeedsAccess) || !adds) throw e;
           // A person approves the exact additions, because the reason for them may come from a hostile document.
-          const flow = dataFlow(plan, current);
+          const flow = dataFlow(plan, current, priorFolders);
           return await finish(409, 'needs_access', { error: e.message, missing: retry.missing, plan: retry.first, proposed: plan, adds, ...(flow && { flow }),
             ...(!canEscalate(retry.first) && { repeats_changes: true }), approve_within_ms: APPROVAL_MS });
         }
-        const flow = approved && !turn ? null : dataFlow(plan, current);
+        const flow = approved && !turn ? null : dataFlow(plan, current, priorFolders);
         if (flow) return await finish(409, 'needs_access', { error: 'the plan pairs private data with a service that can send it out', plan, proposed: plan, flow, approve_within_ms: APPROVAL_MS });
         audit.plan = plan;
         emit({ type: 'planned', plan, ms: Date.now() - planStart, ...(cached && !turn && { cached }) });
@@ -303,6 +313,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (path === '/mcp') return await mcp(req, res, {
         base: baseUrl(boot), approvalMs: APPROVAL_MS, start, db,
         authenticate: (token) => identify(token, resource),
+        allowed: (who) => known(loadConfig(configFile), who),
         metadata: signIn && `${resource.slice(0, -4)}/.well-known/oauth-protected-resource/mcp`,
       });
       const url = new URL(req.url ?? '/', 'http://x'), redirect = `${local ? `http://127.0.0.1:${boot.port}` : baseUrl(boot)}/v1/login/callback`;

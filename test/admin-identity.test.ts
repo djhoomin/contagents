@@ -50,9 +50,15 @@ test('providers are checked before they are saved, and mappings change the next 
     device = false;
     assert.deepEqual((await call('POST', '/v1/admin/identity/check', { issuer: iss })).body, { ok: true, keys: 1, device: false });
 
-    // The page cannot touch the admin group, and edits keep the fields it does not show.
-    assert.equal((await put('ops', { issuer: iss, clientId: 'c2', roles: { x: ['r'] } })).code, 200);
-    assert.deepEqual(file().oidc.ops, { issuer: iss, clientId: 'c2', roles: { x: ['r'] }, admin: 'admins', scopes: ['openid'] });
+    // The page cannot touch an admin provider's trust settings or admin group, while role mappings stay editable.
+    assert.equal((await put('ops', { issuer: iss, clientId: 'c', roles: { x: ['r'] } })).code, 200);
+    assert.deepEqual(file().oidc.ops, { issuer: iss, clientId: 'c', roles: { x: ['r'] }, admin: 'admins', scopes: ['openid'] });
+    const hijackClient = await put('ops', { issuer: iss, clientId: 'c2', roles: { x: ['r'] } });
+    assert.deepEqual([hijackClient.code, /config file/.test(hijackClient.body.error)], [400, true], 'an admin provider clientId is changed only in the file');
+    const hijackClaim = structuredClone(file());
+    hijackClaim.oidc.ops.claim = 'sub';
+    const claimRes = await call('PUT', '/v1/admin/config', { config: hijackClaim, version: await version() });
+    assert.deepEqual([claimRes.code, /config file/.test(claimRes.body.error)], [400, true], 'an admin provider claim is changed only in the file');
     const drop = await call('DELETE', '/v1/admin/identity/ops', { version: await version() });
     assert.deepEqual([drop.code, /config file/.test(drop.body.error)], [400, true], 'a provider with an admin group is removed only in the file');
 

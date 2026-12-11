@@ -21,8 +21,8 @@
     function form(name: string | null): void {
       const p: Provider = name ? providers[name] : { issuer: '', clientId: '', roles: {} };
       const nameIn = el('input', { id: 'idp-name', required: '', pattern: '[a-z0-9][a-z0-9_\\-]{0,40}', ...(name && { value: name, disabled: '' }) }) as HTMLInputElement;
-      const issuerIn = el('input', { id: 'idp-issuer', type: 'url', required: '', value: p.issuer }) as HTMLInputElement;
-      const clientIn = el('input', { id: 'idp-client', required: '', value: p.clientId }) as HTMLInputElement;
+      const issuerIn = el('input', { id: 'idp-issuer', type: 'url', required: '', value: p.issuer, ...(p.admin && { disabled: '', title: 'An admin provider is changed in the config file.' }) }) as HTMLInputElement;
+      const clientIn = el('input', { id: 'idp-client', required: '', value: p.clientId, ...(p.admin && { disabled: '', title: 'An admin provider is changed in the config file.' }) }) as HTMLInputElement;
       const groups = el('div');
       const addGroup = (group = '', roles: string[] = []) => {
         const row = el('div', { class: 'idp-group' },
