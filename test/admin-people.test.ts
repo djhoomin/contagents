@@ -14,7 +14,7 @@ test('adding a principal stores only its hash and returns the token once', async
 
   const agent = await call('POST', '/v1/admin/principals', { name: 'ann-bot', roles: ['r'], owner: 'ann' });
   assert.equal(agent.code, 201, JSON.stringify(agent.body));
-  assert.equal(agent.body.mcp, `claude mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "Authorization: Bearer ${agent.body.token}"`);
+  assert.equal(agent.body.mcp, `claude mcp add --transport http contagents http://127.0.0.1:8790/mcp --header "Authorization: Bearer ${agent.body.token}"`);
   assert.equal((await call('POST', '/v1/admin/principals', { name: 'kc-bot', roles: ['r'], owner: 'kc:1234' })).code, 201, 'a provider user can own an agent');
 
   const config = JSON.stringify((await call('GET', '/v1/admin/config')).body);

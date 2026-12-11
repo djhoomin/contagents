@@ -18,7 +18,7 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "redirectUris": ["http://127.0.0.1:8787/v1/login/callback"],
+      "redirectUris": ["http://127.0.0.1:8790/v1/login/callback"],
       "attributes": { "oauth2.device.authorization.grant.enabled": "true" },
       "protocolMappers": [
         {

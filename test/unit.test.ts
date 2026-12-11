@@ -252,7 +252,7 @@ test('config loading fails closed', () => {
   assert.throws(() => load({ runtime: '--privileged' }), /runtime/);
   assert.equal(load({ runtime: 'runsc' }).runtime, 'runsc');
   assert.equal(baseUrl(load({ publicUrl: 'https://contagents.example.com/' })), 'https://contagents.example.com');
-  assert.equal(baseUrl(load({})), 'http://127.0.0.1:8787');
+  assert.equal(baseUrl(load({})), 'http://127.0.0.1:8790');
   for (const bad of ['http://contagents.example.com', 'https://contagents.example.com/app', 'https://u:p@contagents.example.com', 'nope'])
     assert.throws(() => load({ publicUrl: bad }), /publicUrl needs an https address/);
   const source = 'export default function (pi: any) {}\n', sha = createHash('sha256').update(source).digest('hex');
@@ -577,7 +577,7 @@ test('mcp refuses authenticated callers with no mapped roles before reading runs
     end(chunk?: string) { body = chunk ?? ''; },
   };
   await mcp(req, res, {
-    base: 'http://127.0.0.1:8787', approvalMs: 60_000, db,
+    base: 'http://127.0.0.1:8790', approvalMs: 60_000, db,
     authenticate: async () => ({ name: 'kc:alice', oidc: { issuer: 'kc', values: [] } }),
     allowed: () => false,
     start: async () => { started = true; return { code: 200, body: {} }; },
@@ -650,7 +650,7 @@ test('OIDC loginFinish rejects callbacks without a matching binding cookie', asy
   await new Promise<void>((ok) => idp.listen(0, '127.0.0.1', ok));
   iss = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
   const oidc: Record<string, Oidc> = { kc: { issuer: iss, clientId: 'cli', roles: {} } };
-  const redirect = 'http://127.0.0.1:8787/v1/login/callback';
+  const redirect = 'http://127.0.0.1:8790/v1/login/callback';
   try {
     const first = await loginStart('kc', oidc.kc, redirect);
     const firstUrl = new URL(first.url);
