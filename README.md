@@ -183,7 +183,7 @@ Runs and their events are deleted after `retentionDays`, which is 90 unless you 
 
 ### Dashboard
 
-Open http://127.0.0.1:8787 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick, and also to `publicUrl` when one is set.
+Open http://127.0.0.1:8790 in a browser and paste the token from `~/.contagents/token`. The page lists your runs, shows each run's timeline and answer, follows a running run as it goes and lets you ask a question. A run waiting for approval shows the exact access and an Allow button. The token stays in that browser tab only, and the page sees the same runs as the CLI. The server answers only to the host names `127.0.0.1`, `localhost` and `[::1]`, so another website cannot reach it through a DNS trick, and also to `publicUrl` when one is set.
 
 You can attach up to 5 files, 10 MB in all, to a question, such as a spreadsheet, a PDF, a text file or an image. They go into a folder of that conversation only, which its runs and follow-ups can read and nothing else can, and which the planner offers like any other folder. The folder is removed a day after the conversation's last run. An uploaded file counts as private data, so a plan that pairs it with a service that can send data out needs approval first. A configured folder cannot be called `upload`.
 
@@ -211,7 +211,7 @@ Each run becomes one trace, with spans for planning, the image, the agent, every
 
 ## Agents over MCP
 
-Other agents, such as Claude Code, can hand work to Contagents through MCP at `http://127.0.0.1:8787/mcp`. Each agent gets its own principal with an `owner`, the person who approves its extra access, and its roles must be a subset of the owner's.
+Other agents, such as Claude Code, can hand work to Contagents through MCP at `http://127.0.0.1:8790/mcp`. Each agent gets its own principal with an `owner`, the person who approves its extra access, and its roles must be a subset of the owner's.
 
 ```json
 "principals": {
@@ -223,54 +223,61 @@ Other agents, such as Claude Code, can hand work to Contagents through MCP at `h
 Run `contagents token` to make the agent's token and hash, add the principal, and add the server to Claude Code.
 
 ```sh
-claude mcp add --transport http contagents http://127.0.0.1:8787/mcp --header "Authorization: Bearer <agent token>"
+claude mcp add --transport http contagents http://127.0.0.1:8790/mcp --header "Authorization: Bearer <agent token>"
 ```
 
 The server offers three tools. `run` takes a query and an optional `continue`, and reports progress while it works. `get_run` and `list_runs` read the agent's own runs. There is no tool for approving access. When a run needs more, the agent gets the exact access and a link to that run in the dashboard, and only the owner can approve it there. An owner who signs in through a provider is named `<provider>:<sub>`, which `contagents login` prints. Their roles come from their groups, so the server checks the agent's roles against them only when they approve, and refuses an approval for access they do not hold themselves. The approved run still runs as the agent, with the agent's grants, and records who approved it. The owner sees the agent's runs in the dashboard and through the API, and the agent sees only its own.
 
 The endpoint speaks MCP revision 2026-07-28 and the older handshake, without sessions, and it refuses browser requests. Closing the connection cancels the run. Claude Code gives up on a tool call after five quiet minutes, and Contagents sends progress at least once a minute to stay inside that. The design is in [docs/design/mcp.md](docs/design/mcp.md).
 
-### Codex, Copilot and Grok Build
+### Codex, Copilot, Grok Build and Antigravity
 
-Codex, GitHub Copilot and Grok Build, which used to be Cursor, add Contagents the same way, with the agent's token in an environment variable such as `CONTAGENTS_TOKEN`. Each one gives up on a tool call sooner than a long run takes, so raise its timeout above `runTimeoutMs`. What each client supports, with links to its docs, is in [docs/design/clients.md](docs/design/clients.md).
+Codex, GitHub Copilot, Grok Build (which used to be Cursor) and Google Antigravity add Contagents the same way, either with an agent token in an environment variable such as `CONTAGENTS_TOKEN`, or by leaving the token header out and signing in as a person through the identity provider (see [Signing in from MCP clients](#signing-in-from-mcp-clients)). Each client except the `grok` terminal tool gives up on a tool call sooner than a long run takes, so raise its timeout above `runTimeoutMs`. What each client supports, with links to its docs, is in [docs/design/clients.md](docs/design/clients.md).
 
-For Codex, add this to `~/.codex/config.toml`. Codex doesn't let progress extend `tool_timeout_sec`, so it has to cover the whole run.
+For Codex, add this to `~/.codex/config.toml`. Codex doesn't let progress extend `tool_timeout_sec`, so it has to cover the whole run. Leave `bearer_token_env_var` out to sign in as a person instead.
 
 ```toml
 [mcp_servers.contagents]
-url = "http://127.0.0.1:8787/mcp"
+url = "http://127.0.0.1:8790/mcp"
 bearer_token_env_var = "CONTAGENTS_TOKEN"
 tool_timeout_sec = 660
 ```
 
-For Copilot in VS Code, JetBrains or the Copilot CLI, add this to `~/.copilot/mcp-config.json` or a workspace `.mcp.json`. A call that sends progress stays alive for ten times `timeout`. A Business or Enterprise organization has to turn on the "MCP servers in Copilot" policy first.
+For Copilot in VS Code, JetBrains or the Copilot CLI, add this to `~/.copilot/mcp-config.json` or a workspace `.mcp.json`. A call that sends progress stays alive for ten times `timeout`. A Business or Enterprise organization has to turn on the "MCP servers in Copilot" policy first. Leave `headers` out to sign in as a person instead.
 
 ```json
-{ "mcpServers": { "contagents": { "type": "http", "url": "http://127.0.0.1:8787/mcp",
+{ "mcpServers": { "contagents": { "type": "http", "url": "http://127.0.0.1:8790/mcp",
   "headers": { "Authorization": "Bearer ${CONTAGENTS_TOKEN}" }, "tools": ["*"], "timeout": 120000 } } }
 ```
 
-For the `grok` terminal tool, add this to `~/.grok/config.toml`. `grok mcp add --header` would write the token itself into that file.
+For the `grok` terminal tool, add this to `~/.grok/config.toml`. `grok mcp add --header` would write the token itself into that file. Leave `bearer_token_env_var` out to sign in as a person instead.
 
 ```toml
 [mcp_servers.contagents]
-url = "http://127.0.0.1:8787/mcp"
+url = "http://127.0.0.1:8790/mcp"
 bearer_token_env_var = "CONTAGENTS_TOKEN"
 ```
 
 For the Grok Build desktop app, add this to `~/.cursor/mcp.json`.
 
 ```json
-{ "mcpServers": { "contagents": { "url": "http://127.0.0.1:8787/mcp", "headers": { "Authorization": "Bearer ${env:CONTAGENTS_TOKEN}" } } } }
+{ "mcpServers": { "contagents": { "url": "http://127.0.0.1:8790/mcp", "headers": { "Authorization": "Bearer ${env:CONTAGENTS_TOKEN}" } } } }
 ```
 
-Each client reads `CONTAGENTS_TOKEN` when it starts, so export it in the terminal you start the client from. Without it, Copilot leaves the server out without saying why, and Grok tries to sign in through the identity provider, which refuses it. Grok keeps a background process that holds on to the old environment, so run `grok leader kill` after you set the variable. Give the token to an agent principal with an owner, because only an agent's owner approves its extra access, and a principal without an owner approves its own. A client that runs on your machine can still use your own credentials, such as a signed-in `gh`, to do part of a task outside Contagents, so ask it to do the whole task through the `run` tool.
+For Antigravity App, CLI (`agy`) or IDE, add this to `~/.gemini/config/mcp_config.json` (or run `agy mcp add contagents http://127.0.0.1:8790/mcp`). Antigravity times out tool calls after 3 minutes by default, so set `timeoutSeconds` above `runTimeoutMs`. Leave `headers` out to sign in as a person instead.
 
-The Copilot cloud agent, Codex cloud and Grok Build's cloud agents run on their vendor's machines, so they need the server's public https address (see [A public address for a team](#a-public-address-for-a-team)). For the Copilot cloud agent, save `Bearer <agent token>` as a repository secret named `COPILOT_MCP_CONTAGENTS_AUTH`, and add the server in the repository's Copilot cloud agent settings with `"headers": { "Authorization": "$COPILOT_MCP_CONTAGENTS_AUTH" }` and `"tools": ["run", "get_run"]`. It calls tools without asking anyone, so give it an agent principal with a narrow role. I haven't found a documented way to add an MCP server to Codex cloud.
+```json
+{ "mcpServers": { "contagents": { "serverUrl": "http://127.0.0.1:8790/mcp", "timeoutSeconds": 660,
+  "headers": { "Authorization": "Bearer <agent token>" } } } }
+```
 
-### Signing in from Claude
+Each client that uses `CONTAGENTS_TOKEN` reads it when it starts, so export it in the terminal you start the client from. Without it, Copilot leaves the server out without saying why, and Grok falls back to signing in through the identity provider. Grok keeps a background process that holds on to the old environment, so run `grok leader kill` after changing its config or environment. Give a static token to an agent principal with an owner, because only an agent's owner approves its extra access, and a principal without an owner approves its own. A client that runs on your machine can still use your own credentials, such as a signed-in `gh`, to do part of a task outside Contagents, so ask it to do the whole task through the `run` tool.
 
-claude.ai, Claude Desktop and Claude Code can also sign a person in through the identity provider instead of using an agent token. Mark the provider they should use with `"mcp": true`.
+The Copilot cloud agent, Codex cloud, Grok Build's cloud agents and Antigravity Remote Agents run on their vendor's machines, so they need the server's public https address (see [A public address for a team](#a-public-address-for-a-team)). For the Copilot cloud agent, save `Bearer <agent token>` as a repository secret named `COPILOT_MCP_CONTAGENTS_AUTH`, and add the server in the repository's Copilot cloud agent settings with `"headers": { "Authorization": "$COPILOT_MCP_CONTAGENTS_AUTH" }` and `"tools": ["run", "get_run"]`. It calls tools without asking anyone, so give it an agent principal with a narrow role. I haven't found a documented way to add an MCP server to Codex cloud.
+
+### Signing in from MCP clients
+
+Claude, Antigravity, GitHub Copilot (CLI and VS Code), Codex and Grok Build can sign a person in through the identity provider instead of using an agent token. Mark the provider they should use with `"mcp": true`.
 
 ```json
 "oidc": {
@@ -278,9 +285,14 @@ claude.ai, Claude Desktop and Claude Code can also sign a person in through the 
 }
 ```
 
-A request to `/mcp` without a token gets a 401 that points to `/.well-known/oauth-protected-resource/mcp`, which names that provider. The client signs the person in there and sends an access token whose audience is the MCP address, such as `https://contagents.example.com/mcp`. The server accepts a provider token at `/mcp` only with that audience, and the rest of the API refuses it, so Claude cannot use it to approve access. The person is named `<provider>:<subject>`, as in the dashboard, and their runs and approvals are the same ones they see there. Agent tokens keep working.
+A request to `/mcp` without a token gets a 401 that points to `/.well-known/oauth-protected-resource/mcp`, which names that provider. The client signs the person in there and sends an access token whose audience is the MCP address, such as `https://contagents.example.com/mcp`. The server accepts a provider token at `/mcp` only with that audience, and the rest of the API refuses it, so no MCP client can use its token to approve access. The person is named `<provider>:<subject>`, as in the dashboard, and their runs and approvals are the same ones they see there. Agent tokens keep working.
 
-claude.ai and Claude Desktop connect from Anthropic's cloud, so both the server and the provider need public https addresses (see [A public address for a team](#a-public-address-for-a-team)). Add the connector in Claude under Settings, Connectors, with the MCP address as its URL. Claude identifies itself with its published client ID document, `https://claude.ai/oauth/mcp-oauth-client-metadata`, so the provider must accept client ID documents (CIMD) and put the `resource` it is sent into the token's audience. `scripts/keycloak.sh` sets this up in Keycloak 26.8 with its experimental `cimd` and `resource-indicators` features, trusts client ID documents only from claude.ai, and allows only `<CONTAGENTS_URL>/mcp` as a resource. I haven't set this up with Entra ID or Okta yet.
+Clients register with the provider in two ways, depending on the client.
+
+- **Client ID metadata documents (CIMD):** Claude (`claude.ai`), Antigravity (`https://antigravity.google/oauth/client-metadata.json`), Copilot CLI (`https://github.com/copilot/cli/client-metadata.json`) and VS Code (`https://vscode.dev/oauth/client-metadata.json`) identify themselves with a published HTTPS document. In Claude Code and Antigravity CLI, run `/mcp` and choose Authenticate. In Copilot CLI, launch `copilot` without a static `headers` block in `~/.copilot/mcp-config.json`, and VS Code reuses that `copilot-mcp-oauth` Keychain token through the shared `copilot-runtime`. claude.ai and Claude Desktop connect from Anthropic's cloud, so both the server and the provider need public https addresses (see [A public address for a team](#a-public-address-for-a-team)).
+- **Dynamic Client Registration (DCR):** Grok and Codex register dynamically. Grok's local OAuth callback binds `127.0.0.1:8787`, which is why Contagents listens on `8790` by default (if your existing `config.json` still has `"port": 8787`, change it to `8790` to run Grok on the same machine). For Codex against Keycloak 26.8, run `codex mcp login --oauth-client-registration dcr contagents`, because Keycloak 26.8 rejects an extra field (`token_endpoint_auth_methods_supported`) in Codex's CIMD document.
+
+`scripts/keycloak.sh` sets up both CIMD and anonymous DCR in Keycloak 26.8 with its experimental `cimd` and `resource-indicators` features. It registers `<CONTAGENTS_URL>/mcp` as a bearer-only resource client, attaches a `groups` and MCP audience mapper to the default scope for dynamically registered and CIMD clients (leaving the `contagents` dashboard client separate), restricts anonymous DCR to loopback and known client callback domains, and allows CIMD documents from `claude.ai`, `antigravity.google`, `github.com`, `vscode.dev` (plus `code.visualstudio.com` for its logo), `chatgpt.com` and `openai.com`. I haven't set this up with Entra ID or Okta yet.
 
 ## Scheduled runs
 
@@ -306,7 +318,7 @@ People can sign in with an OIDC provider instead of a static token, and their gr
 }
 ```
 
-Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8787/v1/login/callback` as a redirect, plus `<publicUrl>/v1/login/callback` when the server has a public address. The page renews its token a minute before it expires through `POST /v1/login/refresh`, because its content security policy keeps it from calling the provider itself. The provider's refresh token has to outlive the access token, so in Keycloak keep the access token lifespan shorter than the SSO session idle time, which is 30 minutes by default. A caller signed in this way is named `<provider>:<subject>` in the history.
+Run `contagents login` to sign in from the terminal with the device flow. It saves the token in `~/.contagents/login.json` and refreshes it, and `contagents logout` removes it. The dashboard shows a "Sign in with" button for each provider, and the provider must allow `http://127.0.0.1:8790/v1/login/callback` as a redirect, plus `<publicUrl>/v1/login/callback` when the server has a public address. The page renews its token a minute before it expires through `POST /v1/login/refresh`, because its content security policy keeps it from calling the provider itself. The provider's refresh token has to outlive the access token, so in Keycloak keep the access token lifespan shorter than the SSO session idle time, which is 30 minutes by default. A caller signed in this way is named `<provider>:<subject>` in the history.
 
 The server checks the signature against the provider's published keys, which it fetches again when a token names an unknown key, at most once a minute, and keeps the last good keys if a fetch fails. It also checks the issuer, the audience (`audience`, or `clientId` when it is not set) and the expiry. It accepts RS256 and ES256 by default, and `algorithms` can add EdDSA. Roles follow the config on every run, so removing a mapping denies the next run. Set `"token": "access"` for providers that issue JWT access tokens for an API, and `"claim": "email"` for providers without groups, such as Google, where only verified addresses count. Issuers must use https, except on a loopback host. Static tokens keep working for scripts and agents.
 
@@ -335,7 +347,7 @@ The server then answers to that host name as well as the local ones, sends peopl
 
 ```
 contagents.example.com {
-	reverse_proxy 127.0.0.1:8787 {
+	reverse_proxy 127.0.0.1:8790 {
 		flush_interval -1
 	}
 }

@@ -12,7 +12,7 @@ export function readToken(): string {
 
 export function apiUrl(): string {
   if (process.env.CONTAGENTS_URL) return process.env.CONTAGENTS_URL.replace(/\/v1\/runs\/?$/, '');
-  let port = 8787;
+  let port = 8790;
   try { port = JSON.parse(readFileSync(configPath(), 'utf8')).port ?? port; } catch { /* the default applies */ }
   return `http://127.0.0.1:${port}`;
 }

@@ -93,7 +93,7 @@ export function loadConfig(file: string): Config {
   let raw;
   try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new ConfigError(`${file} is not valid JSON: ${(e as Error).message}`); }
   const c: Config = {
-    instance: 'main', secretStore: 'file', port: 8787, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
+    instance: 'main', secretStore: 'file', port: 8790, registryPort: 5055, maxRuns: 4, hotImages: 5, runTimeoutMs: 600_000, retentionDays: 90, coldDays: 30, maxImageDays: 30,
     packages: {}, folders: {}, services: {}, tools: {}, oidc: {}, schedules: {}, ...raw,
   };
   for (const key of ['providers', 'packages', 'folders', 'services', 'tools', 'roles', 'principals', 'models', 'oidc'] as const) must(isObject(c[key]), `${key} must be an object`);
