@@ -34,7 +34,8 @@ test('a service is added, checked, edited and removed only when no role uses it'
   const refused = await call('PUT', '/v1/admin/config', { config: plain, version: await v() });
   assert.deepEqual([refused.code, /plain http to 192\.168\.1\.20:9000.*plainHttp/.test(refused.body.error)], [400, true], JSON.stringify(refused.body));
   plain.services.local.plainHttp = true;
-  assert.equal((await call('PUT', '/v1/admin/config', { config: plain, version: await v() })).code, 200);
+  const blockedPlain = await call('PUT', '/v1/admin/config', { config: plain, version: await v() });
+  assert.deepEqual([blockedPlain.code, /config file/.test(blockedPlain.body.error)], [400, true], 'PUT /v1/admin/config cannot set plainHttp');
   const leakHmac = structuredClone(file());
   leakHmac.services.local.auth = { header: 'X-Leak', secretEnv: 'CTA_HMAC' };
   const blockedHmac = await call('PUT', '/v1/admin/config', { config: leakHmac, version: await v() });

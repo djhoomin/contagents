@@ -21,13 +21,13 @@ function badParts(content: any): string | null {
   if (!Array.isArray(content)) return 'content must be text or a list';
   for (const p of content) {
     if (!PARTS.includes(p?.type)) return `content type ${p?.type} is not allowed`;
-    if (p.type === 'input_image' && !String(p.image_url).startsWith('data:')) return 'images must be inline';
+    if (p.type === 'input_image' && (p.file_id !== undefined || !String(p.image_url).startsWith('data:'))) return 'images must be inline';
   }
   return null;
 }
 
 function badResponsesRequest(body: any): string | null {
-  if (body.store === true) return 'OpenAI may not store the run';
+  if (body.store !== false) return 'OpenAI may not store the run';
   if (body.include !== undefined && !(Array.isArray(body.include) && body.include.every((i: unknown) => i === 'reasoning.encrypted_content'))) return 'include may only ask for encrypted reasoning';
   if (!Array.isArray(body.input)) return 'input must be a list';
   for (const item of body.input) {
@@ -62,6 +62,7 @@ export function badModelRequest(api: string, path: string, model: string, body: 
   if (body.tools !== undefined && !Array.isArray(body.tools)) return 'tools must be a list';
   for (const t of body.tools ?? []) if (![undefined, null, 'custom', 'function'].includes(t?.type)) return `provider tool ${t.type} is not allowed`;
   if (api === 'openai-responses') return badResponsesRequest(body);
+  if (api === 'openai-completions' && body.store !== undefined && body.store !== false) return 'OpenAI may not store the run';
   if (!Array.isArray(body.messages)) return 'messages must be a list';
   for (const content of [body.system, ...body.messages.map((m: any) => m?.content)]) {
     const bad = badContent(content);
@@ -69,6 +70,9 @@ export function badModelRequest(api: string, path: string, model: string, body: 
   }
   return null;
 }
+
+export const upstreamUrl = (base: string, kind: 'model' | 'service', rest: string, query?: string) =>
+  base.replace(/\/$/, '') + rest + (kind === 'model' ? '' : (query ?? ''));
 
 export function allowedService(rules: ServiceRule[] | undefined, method: string, path: string): boolean {
   return safePath(path) && (rules ?? []).some((r) => r.methods.includes(method) && under(path, r.pathPrefix));
@@ -84,7 +88,7 @@ export function githubScope(rules: ServiceRule[]): { repositories?: string[]; pe
     const m = /^\/repos\/[^/]+\/([^/]+)(?:\/([^/]+))?/.exec(r.pathPrefix);
     if (!m) { everyRepo = true; known = false; continue; }
     repos.add(m[1]);
-    const p = m[2] && PERMISSION[m[2]];
+    const p = m[2] && Object.hasOwn(PERMISSION, m[2]) ? PERMISSION[m[2]] : undefined;
     if (!p) { known = false; continue; }
     if (permissions[p] !== 'write') permissions[p] = r.methods.some((x) => x !== 'GET' && x !== 'HEAD') ? 'write' : 'read';
   }

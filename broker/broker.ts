@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { verify } from '../src/token.ts';
 import { createSign } from 'node:crypto';
-import { allowedService, badModelRequest, githubScope, pem } from './check.ts';
+import { allowedService, badModelRequest, githubScope, pem, upstreamUrl } from './check.ts';
 
 const { providers, services } = JSON.parse(readFileSync('/config/broker.json', 'utf8'));
 // The server writes the keys to a volume when it starts the broker, so they stay out of its environment.
@@ -98,8 +98,8 @@ async function route(req: IncomingMessage, res: ServerResponse) {
 
   const gone = new AbortController();
   res.on('close', () => gone.abort());
-  // Redirects are returned as they are, so a secret never follows one.
-  const up = await fetch(base.replace(/\/$/, '') + rest + (query ?? ''), {
+  // Redirects are returned as they are, so a secret never follows one. Model endpoints never take caller query strings.
+  const up = await fetch(upstreamUrl(base, kind as 'model' | 'service', rest, query), {
     method: req.method, headers, body, redirect: 'manual', signal: AbortSignal.any([gone.signal, AbortSignal.timeout(600_000)]),
   });
   log(up.status, note);

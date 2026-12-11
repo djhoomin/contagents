@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -73,7 +73,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
   const boot = loadConfig(configFile);
   const publicHost = boot.publicUrl && new URL(boot.publicUrl).host;
   const dir = dirname(resolve(configFile));
-  mkdirSync(join(dir, 'state'), { recursive: true });
+  mkdirSync(join(dir, 'state'), { recursive: true, mode: 0o700 });
+  chmodSync(join(dir, 'state'), 0o700);
   const db = openDb(join(dir, 'state', 'contagents.db'));
   const images = new Images(boot, db);
   const runner = new Runner(boot);
@@ -317,6 +318,8 @@ export async function startServer(configFile: string, log: (line: string) => voi
         metadata: signIn && `${resource.slice(0, -4)}/.well-known/oauth-protected-resource/mcp`,
       });
       const url = new URL(req.url ?? '/', 'http://x'), redirect = `${local ? `http://127.0.0.1:${boot.port}` : baseUrl(boot)}/v1/login/callback`;
+      const loginCookieAttrs = `HttpOnly; SameSite=Lax; Path=/v1/login/callback${!local ? '; Secure' : ''}`;
+      const readCookie = (name: string) => req.headers.cookie?.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${name}=`))?.slice(name.length + 1) ?? '';
       // Sign-in needs no credential. GET /v1/login lists providers for the CLI and the page.
       if (req.method === 'GET' && url.pathname === '/v1/login') return send(200, { providers: Object.fromEntries(Object.entries(loadConfig(configFile).oidc)
         .map(([n, o]) => [n, { issuer: o.issuer, clientId: o.clientId, scopes: o.scopes ?? ['openid'], token: o.token ?? 'id' }])) });
@@ -324,14 +327,20 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (provider && provider !== 'callback') {
         const oidc = loadConfig(configFile).oidc;
         if (!Object.hasOwn(oidc, provider)) return send(404, { error: 'no such sign-in provider' });
-        res.writeHead(302, { location: await loginStart(provider, oidc[provider], redirect), 'cache-control': 'no-store' });
+        if (local && host !== `127.0.0.1:${boot.port}`) {
+          res.writeHead(302, { location: `http://127.0.0.1:${boot.port}/v1/login/${provider}`, 'cache-control': 'no-store' });
+          return res.end();
+        }
+        const { url: location, binding } = await loginStart(provider, oidc[provider], redirect);
+        res.writeHead(302, { location, 'set-cookie': `cta_login=${binding}; ${loginCookieAttrs}; Max-Age=600`, 'cache-control': 'no-store' });
         return res.end();
       }
       if (provider === 'callback') {
         const [state, code] = [url.searchParams.get('state') ?? '', url.searchParams.get('code') ?? ''];
+        const binding = readCookie('cta_login');
         let to = '/#signin-failed';
-        if (state && code) try { to = `/#signin=${await loginFinish(loadConfig(configFile).oidc, state, code, redirect)}`; } catch (e) { if (!(e instanceof BadToken)) throw e; console.error(`sign-in refused: ${e.message}`); }
-        res.writeHead(302, { location: to, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        if (state && code) try { to = `/#signin=${await loginFinish(loadConfig(configFile).oidc, state, code, redirect, binding)}`; } catch (e) { if (!(e instanceof BadToken)) throw e; console.error(`sign-in refused: ${e.message}`); }
+        res.writeHead(302, { location: to, 'set-cookie': `cta_login=; ${loginCookieAttrs}; Max-Age=0`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }
       if (req.method === 'POST' && (url.pathname === '/v1/login/redeem' || url.pathname === '/v1/login/refresh')) {

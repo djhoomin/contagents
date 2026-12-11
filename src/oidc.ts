@@ -1,5 +1,5 @@
 // Verifies JWTs from configured OIDC providers with node:crypto, and runs the browser sign-in for the dashboard.
-import { createHash, createPublicKey, randomBytes, verify, type JsonWebKey } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify, type JsonWebKey } from 'node:crypto';
 import { LOOPBACK, type Oidc, type Who } from './policy.ts';
 
 type Meta = { issuer: string; jwks_uri: string; authorization_endpoint: string; token_endpoint: string; device_authorization_endpoint?: string };
@@ -107,26 +107,28 @@ export async function verifyJwt(oidc: Record<string, Oidc>, jwt: string, resourc
 
 // Browser sign-in for the dashboard, with the authorization code flow and PKCE. The token never appears in a URL: the callback gives the page
 // a one-time ticket, which it trades for the token.
-const pending = new Map<string, { name: string; verifier: string; nonce: string; at: number }>();
+const pending = new Map<string, { name: string; verifier: string; nonce: string; binding: string; at: number }>();
 const tickets = new Map<string, { token: string; refresh?: string; provider: string; at: number }>();
 const fresh = (m: Map<string, { at: number }>, ms: number) => { for (const [k, v] of m) if (Date.now() - v.at > ms) m.delete(k); };
 
-export async function loginStart(name: string, o: Oidc, redirect: string): Promise<string> {
+export async function loginStart(name: string, o: Oidc, redirect: string): Promise<{ url: string; binding: string }> {
   fresh(pending, 10 * MINUTE);
   if (pending.size > 1000) bad('too many sign-ins are in progress');
   const meta = await discover(o.issuer);
-  const state = randomBytes(16).toString('base64url'), verifier = randomBytes(32).toString('base64url'), nonce = randomBytes(16).toString('base64url');
-  pending.set(state, { name, verifier, nonce, at: Date.now() });
+  const state = randomBytes(16).toString('base64url'), verifier = randomBytes(32).toString('base64url'), nonce = randomBytes(16).toString('base64url'), binding = randomBytes(24).toString('base64url');
+  pending.set(state, { name, verifier, nonce, binding, at: Date.now() });
   const u = new URL(meta.authorization_endpoint);
   for (const [k, v] of Object.entries({ response_type: 'code', client_id: o.clientId, redirect_uri: redirect, scope: (o.scopes ?? ['openid']).join(' '), state, nonce,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' })) u.searchParams.set(k, v);
-  return u.href;
+  return { url: u.href, binding };
 }
 
-export async function loginFinish(oidc: Record<string, Oidc>, state: string, code: string, redirect: string): Promise<string> {
+export async function loginFinish(oidc: Record<string, Oidc>, state: string, code: string, redirect: string, binding: string): Promise<string> {
   const p = pending.get(state);
   pending.delete(state);
   if (!p || Date.now() - p.at > 10 * MINUTE || !Object.hasOwn(oidc, p.name)) bad('the sign-in expired or was not started here');
+  const expected = Buffer.from(p!.binding), got = Buffer.from(binding);
+  if (expected.length !== got.length || !timingSafeEqual(expected, got)) bad('the sign-in cookie does not match');
   const o = oidc[p!.name], meta = await discover(o.issuer);
   const t = await fetchJson(meta.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: o.clientId, code_verifier: p!.verifier }) });

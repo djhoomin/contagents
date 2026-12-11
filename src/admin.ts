@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ConfigError, loadConfig, type Config, type Who } from './policy.ts';
 import type { Db } from './db.ts';
 
@@ -48,6 +49,15 @@ const adminFields = (raw: any) => JSON.stringify([
     .map(([n, o]): [string, ...unknown[]] => [n, o.admin, o.issuer, o.clientId, o.audience, o.token, o.algorithms, o.claim]).sort(byName),
 ]);
 
+const FILE_ONLY = ['instance', 'runtime', 'secretStore', 'publicUrl', 'port', 'registryPort', 'telemetry'] as const;
+const fileOnlyFields = (raw: any) => ({
+  top: Object.fromEntries(FILE_ONLY.map((k) => [k, raw[k]])),
+  tools: raw.tools ?? {},
+  plainHttp: Object.fromEntries(Object.entries<any>(raw.services ?? {})
+    .filter(([, s]) => s?.plainHttp !== undefined)
+    .map(([n, s]) => [n, [s.plainHttp, s.plainHttp === true ? s.baseUrl : undefined]])),
+});
+
 // Applies edit to a copy of the file's config and writes it if it is valid. It is synchronous, so two changes cannot interleave.
 // Pass the version the page read to refuse the change when the file changed since, or null when the edit reads the current file itself.
 export function change(ctx: Ctx, expected: string | null, edit: (raw: any) => void, note?: string): { version: string; config: Config } {
@@ -57,6 +67,7 @@ export function change(ctx: Ctx, expected: string | null, edit: (raw: any) => vo
   edit(next);
   // The config is the policy, so a page that could grant admin access would let any admin keep it forever. It is set in the file.
   if (adminFields(next) !== adminFields(raw)) throw new ConfigError('admin access can only be changed in the config file on the server');
+  if (!isDeepStrictEqual(fileOnlyFields(next), fileOnlyFields(raw))) throw new ConfigError('host and security settings can only be changed in the config file on the server');
   const changes = diff(raw, next);
   if (!changes.length) return { version: now, config: loadConfig(ctx.configFile) };
   const text = JSON.stringify(next, null, 2) + '\n', tmp = `${ctx.configFile}.new`;

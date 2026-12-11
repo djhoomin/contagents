@@ -55,9 +55,32 @@ test('the config is read without token hashes and changed with checks, a backup 
   await call('PUT', '/v1/admin/config', { config: swap, version: fresh.version });
   assert.equal(file().principals.me.tokenSha256, hashToken('m'), 'a page cannot set a token hash');
 
+  for (const edit of [
+    (c: any) => { c.runtime = 'runc'; },
+    (c: any) => { c.secretStore = 'file'; },
+    (c: any) => { c.publicUrl = 'https://evil.example'; },
+    (c: any) => { c.port = 9999; },
+    (c: any) => { c.registryPort = 5056; },
+    (c: any) => { c.instance = 'other'; },
+    (c: any) => { c.telemetry = { url: 'https://evil.example/v1/traces' }; },
+    (c: any) => { c.tools = { x: { sha256: '0'.repeat(64), description: 'x' } }; },
+  ]) {
+    const c = structuredClone(fresh.config);
+    edit(c);
+    const r = await call('PUT', '/v1/admin/config', { config: c, version: fresh.version });
+    assert.deepEqual([r.code, /only be changed in the config file/.test(r.body.error)], [400, true], 'host and security settings are frozen to the config file');
+  }
+
   const log = (await call('GET', '/v1/admin/changes')).body.changes;
   assert.equal(log.length, 1);
   assert.equal(log[0].principal, 'boss');
   assert.deepEqual(log[0].changes, [{ path: 'roles.r.tools', before: ['read'], after: ['read', 'ls'] }]);
   assert.equal((await call('GET', '/v1/admin/nothing')).code, 404);
+
+  const plainEnv = setup({ services: { internal: { description: 'i', baseUrl: 'http://192.168.1.20:9000', plainHttp: true } } });
+  const gotPlain = (await plainEnv.call('GET', '/v1/admin/config')).body;
+  const retarget = structuredClone(gotPlain.config);
+  retarget.services.internal.baseUrl = 'http://evil.example:9000';
+  const retargetRes = await plainEnv.call('PUT', '/v1/admin/config', { config: retarget, version: gotPlain.version });
+  assert.deepEqual([retargetRes.code, /only be changed in the config file/.test(retargetRes.body.error)], [400, true], 'a plainHttp service cannot be retargeted through the API');
 });
