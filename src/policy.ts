@@ -138,15 +138,29 @@ export function loadConfig(file: string): Config {
     else if (createHash('sha256').update(readFileSync(source)).digest('hex') !== t.sha256) t.problem = `tool ${n} does not match its pinned hash`;
   }
   for (const [n, s] of Object.entries(c.services)) {
-    must(URL.canParse(s.baseUrl) && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
+    must(isObject(s) && typeof s.baseUrl === 'string' && /^https?:$/.test(URL.parse(s.baseUrl)?.protocol ?? '') && !/[?#]/.test(s.baseUrl), `service ${n} has an invalid baseUrl`);
     must(s.plainHttp === undefined || typeof s.plainHttp === 'boolean', `service ${n} has a plainHttp flag that is not true or false`);
     must(s.plainHttp === true || safeServiceUrl(s.baseUrl),
       `service ${n} sends its requests over plain http to ${URL.parse(s.baseUrl)?.host}. Use https, or set "plainHttp": true on the service if that host is this machine or a network you trust`);
     must(s.external === undefined || typeof s.external === 'boolean', `service ${n} has an external flag that is not true or false`);
-    const app: any = s.auth?.githubApp;
-    must(app === undefined || (isObject(app) && keysAre(app, ['appId', 'installationId', 'keyEnv']) && /^\d+$/.test(String(app.appId)) && /^\d+$/.test(String(app.installationId))
-      && typeof app.keyEnv === 'string' && /^[A-Za-z_]\w{0,63}$/.test(app.keyEnv) && !/^CTA_/i.test(app.keyEnv) && s.auth?.secretEnv === undefined),
-      `service ${n} needs githubApp to have a numeric appId and installationId and a keyEnv name, and no secretEnv`);
+    must(s.headers === undefined || (isObject(s.headers) && Object.entries(s.headers).every(([k, v]) => /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/.test(k) && typeof v === 'string' && !/[\0\r\n]/.test(v))),
+      `service ${n} has invalid headers`);
+    if (s.auth !== undefined) {
+      const a: any = s.auth;
+      must(isObject(a) && keysAre(a, ['header', 'prefix', 'secretEnv', 'githubApp']), `service ${n} auth has an unknown field`);
+      must(typeof a.header === 'string' && /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/.test(a.header), `service ${n} auth header must be a valid header name`);
+      must(a.prefix === undefined || (typeof a.prefix === 'string' && !/[\0\r\n]/.test(a.prefix)), `service ${n} auth prefix must be text on one line`);
+      const app: any = a.githubApp;
+      if (app === undefined) {
+        // CTA_HMAC signs the run tokens, so no service may be handed a CTA_ variable as its secret.
+        must(typeof a.secretEnv === 'string' && /^[A-Za-z_]\w{0,63}$/.test(a.secretEnv) && !/^CTA_/i.test(a.secretEnv),
+          `service ${n} needs a secretEnv of letters, digits and underscores that does not start with CTA_`);
+      } else {
+        must(isObject(app) && keysAre(app, ['appId', 'installationId', 'keyEnv']) && /^\d+$/.test(String(app.appId)) && /^\d+$/.test(String(app.installationId))
+          && typeof app.keyEnv === 'string' && /^[A-Za-z_]\w{0,63}$/.test(app.keyEnv) && !/^CTA_/i.test(app.keyEnv) && a.secretEnv === undefined,
+          `service ${n} needs githubApp to have a numeric appId and installationId and a keyEnv name, and no secretEnv`);
+      }
+    }
   }
   must(!has(c.folders, 'upload'), 'the folder name "upload" is kept for files people upload with a question');
   for (const [n, f] of Object.entries(c.folders)) must(f.private === undefined || typeof f.private === 'boolean', `folder ${n} has a private flag that is not true or false`);
@@ -281,8 +295,8 @@ export const canEscalate = (first: Plan) =>
 // Private data next to a service that can send it out is the exfiltration path, so the pair needs a person's approval.
 // Folders are private and services external unless the config says otherwise. Returns the risky parts as a plan, or null.
 // shortcut: a GET can still carry data out in its URL, so block query strings for these runs if that matters.
-export function dataFlow(plan: Plan, c: Config): Plan | null {
-  const folders = Object.fromEntries(Object.entries(plan.folders).filter(([f]) => c.folders[folderOf(f)]?.private !== false));
+export function dataFlow(plan: Plan, c: Config, priorFolders: Record<string, Mode> = {}): Plan | null {
+  const folders = Object.fromEntries(Object.entries({ ...priorFolders, ...plan.folders }).filter(([f]) => c.folders[folderOf(f)]?.private !== false));
   const services = Object.fromEntries(Object.entries(plan.services)
     .map(([s, rules]) => [s, c.services[s]?.external === false ? [] : rules.filter((r) => r.methods.some((m) => m !== 'GET'))] as const).filter(([, r]) => r.length));
   return Object.keys(folders).length && Object.keys(services).length ? { tools: [], packages: [], folders, services } : null;

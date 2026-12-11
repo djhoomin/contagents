@@ -35,6 +35,10 @@ test('a service is added, checked, edited and removed only when no role uses it'
   assert.deepEqual([refused.code, /plain http to 192\.168\.1\.20:9000.*plainHttp/.test(refused.body.error)], [400, true], JSON.stringify(refused.body));
   plain.services.local.plainHttp = true;
   assert.equal((await call('PUT', '/v1/admin/config', { config: plain, version: await v() })).code, 200);
+  const leakHmac = structuredClone(file());
+  leakHmac.services.local.auth = { header: 'X-Leak', secretEnv: 'CTA_HMAC' };
+  const blockedHmac = await call('PUT', '/v1/admin/config', { config: leakHmac, version: await v() });
+  assert.deepEqual([blockedHmac.code, /CTA_/.test(blockedHmac.body.error)], [400, true], 'PUT /v1/admin/config cannot bind a service to CTA_HMAC');
   const added = await call('PUT', '/v1/admin/services/api', { service: api, version: await v() });
   assert.equal(added.code, 200, JSON.stringify(added.body));
   assert.equal(added.body.broker, 'Restart the server to apply.', 'without the server hook the page says to restart');

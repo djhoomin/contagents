@@ -50,7 +50,11 @@ export class Runner {
     // The broker gets only what it needs. Principals and token hashes stay on the host, and only the secrets that providers and services name reach it.
     const needed = [...Object.values(c.providers).map((p) => p.keyEnv), ...Object.values(c.services).map((s) => s.auth?.secretEnv ?? s.auth?.githubApp?.keyEnv)];
     const keys: Record<string, string> = { CTA_HMAC: this.secret };
-    for (const n of new Set(needed)) { const v = n && readSecret(dir, c.instance, n); if (n && v !== undefined) keys[n] = v; }
+    for (const n of new Set(needed)) {
+      if (!n || /^CTA_/i.test(n)) continue;
+      const v = readSecret(dir, c.instance, n);
+      if (v !== undefined) keys[n] = v;
+    }
     mkdirSync(stateDir, { recursive: true });
     const brokerDir = join(stateDir, 'broker');
     mkdirSync(brokerDir, { recursive: true });
@@ -184,18 +188,16 @@ export class Runner {
   }
 }
 
-function converse(container: string, prompt: string, signal: AbortSignal, agent: boolean, emit: Emit): Promise<Outcome> {
-  return new Promise((ok, fail) => {
-    const p = spawn('docker', ['start', '-ai', container], { signal, stdio: 'pipe' });
-    const decoder = new StringDecoder('utf8');
-    let buffer = '', stderr = '', last: any = null;
-    const done = (got: Error | Outcome) => { p.kill(); got instanceof Error ? fail(got) : ok(got); };
-    p.on('error', fail);
-    p.stdin.on('error', () => {});
-    p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-    p.stdout.on('data', (d) => {
+// Reads untrusted newline-delimited JSON from a container's stdout without letting malformed records crash the host process.
+export function readPiOutput(stdout: NodeJS.ReadableStream, agent: boolean, emit: Emit, done: (got: Error | Outcome) => void): void {
+  const decoder = new StringDecoder('utf8');
+  let buffer = '', last: any = null, settled = false;
+  const finish = (got: Error | Outcome) => { if (settled) return; settled = true; done(got); };
+  stdout.on('data', (d) => {
+    if (settled) return;
+    try {
       buffer += decoder.write(d);
-      if (buffer.length > 32 << 20) return done(new Error('pi wrote an oversized record'));
+      if (buffer.length > 32 << 20) return finish(new Error('pi wrote an oversized record'));
       let i: number;
       while ((i = buffer.indexOf('\n')) >= 0) { // LF only, as the pi RPC framing requires
         const line = buffer.slice(0, i);
@@ -205,18 +207,34 @@ function converse(container: string, prompt: string, signal: AbortSignal, agent:
         if (e === null || typeof e !== 'object') continue;
         const event = fromPi(e, agent ? 'agent' : 'planner');
         if (event) emit(event);
-        if (e.type === 'response' && e.success === false) return done(new Error(`pi rejected the prompt: ${e.error}`));
-        if (e.type === 'response' && e.data?.disposition === 'handled') return done(new Error('pi treated the prompt as a command'));
+        if (e.type === 'response' && e.success === false) return finish(new Error(`pi rejected the prompt: ${e.error}`));
+        if (e.type === 'response' && e.data?.disposition === 'handled') return finish(new Error('pi treated the prompt as a command'));
         // The caller removes the container once this returns.
-        if (e.type === 'tool_execution_start' && e.toolName === 'request_access' && typeof e.args?.missing === 'string') return done({ missing: e.args.missing.slice(0, 500) });
-        if (e.type === 'message_end' && e.message?.role === 'assistant') last = e.message;
+        if (e.type === 'tool_execution_start' && e.toolName === 'request_access' && typeof e.args?.missing === 'string') return finish({ missing: e.args.missing.slice(0, 500) });
+        if (e.type === 'message_end' && e.message && typeof e.message === 'object' && e.message.role === 'assistant') last = e.message;
         if (e.type === 'agent_settled') {
-          if (!last || e.aborted || last.stopReason !== 'stop') return done(new Error(`the agent stopped early: ${last?.errorMessage ?? last?.stopReason ?? 'no answer'}`));
-          return done({ answer: last.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('') });
+          if (!last || e.aborted || last.stopReason !== 'stop' || !Array.isArray(last.content))
+            return finish(new Error(`the agent stopped early: ${last?.errorMessage ?? last?.stopReason ?? 'no answer'}`));
+          const answer = last.content
+            .filter((b: any) => b !== null && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string')
+            .map((b: any) => b.text).join('');
+          return finish({ answer });
         }
       }
-    });
-    p.on('close', (code) => fail(new Error(`pi exited with code ${code}: ${stderr}`)));
+    } catch (e) { finish(e instanceof Error ? e : new Error(String(e))); }
+  });
+}
+
+function converse(container: string, prompt: string, signal: AbortSignal, agent: boolean, emit: Emit): Promise<Outcome> {
+  return new Promise((ok, fail) => {
+    const p = spawn('docker', ['start', '-ai', container], { signal, stdio: 'pipe' });
+    let stderr = '', settled = false;
+    const done = (got: Error | Outcome) => { if (settled) return; settled = true; p.kill(); got instanceof Error ? fail(got) : ok(got); };
+    p.on('error', (e) => done(e));
+    p.stdin.on('error', () => {});
+    p.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    readPiOutput(p.stdout, agent, emit, done);
+    p.on('close', (code) => done(new Error(`pi exited with code ${code}: ${stderr}`)));
     p.stdin.write(JSON.stringify({ id: '1', type: 'prompt', message: prompt }) + '\n');
   });
 }

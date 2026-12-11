@@ -40,9 +40,12 @@ export function diff(a: any, b: any, path = ''): Diff[] {
   return [{ path, ...(a !== undefined && { before: hide(a) }), ...(b !== undefined && { after: hide(b) }) }];
 }
 
+const byName = (a: [string, ...unknown[]], b: [string, ...unknown[]]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
 const adminFields = (raw: any) => JSON.stringify([
-  Object.entries<any>(raw.principals ?? {}).filter(([, p]) => p.admin !== undefined).map(([n, p]) => [n, p.admin]).sort(),
-  Object.entries<any>(raw.oidc ?? {}).filter(([, o]) => o.admin !== undefined).map(([n, o]) => [n, o.admin]).sort(),
+  Object.entries<any>(raw.principals ?? {}).filter(([, p]) => p?.admin !== undefined)
+    .map(([n, p]): [string, ...unknown[]] => [n, p.admin, p.tokenSha256]).sort(byName),
+  Object.entries<any>(raw.oidc ?? {}).filter(([, o]) => o?.admin !== undefined)
+    .map(([n, o]): [string, ...unknown[]] => [n, o.admin, o.issuer, o.clientId, o.audience, o.token, o.algorithms, o.claim]).sort(byName),
 ]);
 
 // Applies edit to a copy of the file's config and writes it if it is valid. It is synchronous, so two changes cannot interleave.

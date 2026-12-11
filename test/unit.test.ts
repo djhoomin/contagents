@@ -21,6 +21,9 @@ import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 import { due, matches, parseCron } from '../src/schedule.ts';
 import { lockInstance } from '../src/server.ts';
+import { mcp } from '../src/mcp.ts';
+import { readPiOutput } from '../src/runner.ts';
+import { PassThrough } from 'node:stream';
 import { readSecret, secretSource, writeSecret } from '../src/secrets.ts';
 import { execFileSync } from 'node:child_process';
 
@@ -89,6 +92,9 @@ test('private data next to a service that can send it out needs approval', () =>
   assert.equal(dataFlow(plan({ data: 'rw' }, { local: post }), c), null);
   assert.equal(dataFlow(plan({}, { gh: post }), c), null);
   assert.deepEqual(dataFlow(plan({ data: 'ro', open: 'ro' }, { gh: post, local: post }), c), plan({ data: 'ro' }, { gh: post }));
+  assert.deepEqual(dataFlow(plan({}, { gh: post }), c, { data: 'ro' }), plan({ data: 'ro' }, { gh: post }), 'prior private folder in conversation still gates external write');
+  assert.deepEqual(dataFlow(plan({}, { gh: post }), c, { upload: 'ro' }), plan({ upload: 'ro' }, { gh: post }), 'prior uploaded files stay private across turns');
+  assert.equal(dataFlow(plan({}, { gh: post }), c, { open: 'ro' }), null, 'prior public folder does not taint follow-ups');
 });
 
 test('a proposal lists only what it adds', () => {
@@ -287,6 +293,13 @@ test('config loading fails closed', () => {
   assert.throws(() => sso({ roles: { analysts: ['nope'] } }), /unknown role/);
   assert.throws(() => sso({ algorithms: ['HS256'] }), /valid optional fields/);
   assert.throws(() => sso({ extra: 1 }), /valid optional fields/);
+  const svc = (s: object) => ({ services: { api: { description: 'a', baseUrl: 'https://api.example.com', ...s } } });
+  load(svc({ auth: { header: 'Authorization', prefix: 'Bearer ', secretEnv: 'API_TOKEN' }, headers: { accept: 'application/json' } }));
+  assert.throws(() => load(svc({ auth: { header: 'X-Key', secretEnv: 'CTA_HMAC' } })), /CTA_/);
+  assert.throws(() => load(svc({ auth: { header: 'Bad Header', secretEnv: 'API_TOKEN' } })), /header/);
+  assert.throws(() => load(svc({ auth: { header: 'Authorization', prefix: 'a\nb', secretEnv: 'API_TOKEN' } })), /one line/);
+  assert.throws(() => load(svc({ headers: { accept: 'a\r\nb' } })), /invalid headers/);
+  assert.throws(() => load(svc({ baseUrl: 'file:///etc/passwd', plainHttp: true })), /invalid baseUrl/);
 });
 
 test('a JWT is refused for every header and claim fault', () => {
@@ -533,4 +546,44 @@ test('doctor tells a refused key from an unknown model, and sends each api its o
     assert.equal((await checkModel('c', { api: 'anthropic-messages', upstream: at, keyEnv: 'K' }, 'good', 'big')).ok, true);
     assert.deepEqual(seen, ['/v1/models/big Bearer good', '/v1/models/big Bearer bad', '/v1/models/nope Bearer good', '/v1/models/big good']);
   } finally { server.close(); }
+});
+
+test('mcp refuses authenticated callers with no mapped roles before reading runs or starting', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cta-mcp-')), db = openDb(join(dir, 'x.db'));
+  db.prepare('INSERT INTO runs (id, at, principal, query, status, detail) VALUES (?, ?, ?, ?, ?, ?)').run('0123456789abcdef', Date.now(), 'kc:alice', 'secret', 'ok', JSON.stringify({ answer: 'top-secret' }));
+  let started = false;
+  const req: any = Object.assign(new PassThrough(), {
+    method: 'POST', headers: { authorization: 'Bearer tok', 'content-type': 'application/json', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'list_runs' },
+  });
+  req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_runs', arguments: {} } }));
+  let status = 0, body = '';
+  const res: any = {
+    headersSent: false, destroyed: false,
+    writeHead(code: number) { status = code; this.headersSent = true; },
+    end(chunk?: string) { body = chunk ?? ''; },
+  };
+  await mcp(req, res, {
+    base: 'http://127.0.0.1:8787', approvalMs: 60_000, db,
+    authenticate: async () => ({ name: 'kc:alice', oidc: { issuer: 'kc', values: [] } }),
+    allowed: () => false,
+    start: async () => { started = true; return { code: 200, body: {} }; },
+  });
+  assert.equal(status, 403);
+  assert.ok(!body.includes('top-secret') && !started);
+  db.close();
+});
+
+test('malformed container stdout cannot crash the server process', () => {
+  const feed = (lines: string[]) => {
+    const stream = new PassThrough();
+    let got: any;
+    readPiOutput(stream, true, () => {}, (r) => { got = r; });
+    for (const l of lines) stream.write(l + '\n');
+    stream.end();
+    return got;
+  };
+  const badString = feed([JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: 'not-a-list' } }), JSON.stringify({ type: 'agent_settled' })]);
+  assert.ok(badString instanceof Error);
+  const badNull = feed([JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [null, 42, { type: 'text', text: 'safe' }] } }), JSON.stringify({ type: 'agent_settled' })]);
+  assert.deepEqual(badNull, { answer: 'safe' });
 });

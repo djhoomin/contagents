@@ -52,7 +52,7 @@
             el('td', {}, p.admin ? 'Yes (config file)' : ''),
             el('td', { class: 'actions' },
               el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); form.replaceChildren(editor(n)); } }, 'Edit'),
-              el('button', { type: 'button', class: 'secondary', onclick: () => {
+              el('button', { type: 'button', class: 'secondary', ...(p.admin && { disabled: '', title: 'Admin tokens are changed in the config file.' }), onclick: () => {
                 if (confirm(`Replace the token of ${n}? The old one stops working now.`)) void act(`/v1/admin/principals/${encodeURIComponent(n)}/token`, 'POST');
               } }, 'New token'),
               el('button', { type: 'button', class: 'secondary', ...(p.admin && { disabled: '', title: 'Admins are removed in the config file.' }), onclick: () => {
