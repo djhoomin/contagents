@@ -1,12 +1,12 @@
 import { createHash, generateKeyPairSync, sign as signWith, type KeyObject } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mock, test } from 'node:test';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { allowedService, badModelRequest, githubScope, pem } from '../broker/check.ts';
+import { allowedService, badModelRequest, githubScope, pem, upstreamUrl } from '../broker/check.ts';
 import { checkModel } from '../src/doctor.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { openDb, prune } from '../src/db.ts';
@@ -17,7 +17,7 @@ import { clean, describe } from '../src/ui.ts';
 import { addReaders, fileTypes, parsePlan, plannerPrompt } from '../src/planner.ts';
 import { toSpans } from '../src/telemetry.ts';
 import { ConfigError, Denied, NeedsAccess, additions, authenticate, baseUrl, checkTools, dataFlow, known, normalise, authorize, authorizeEscalation, canEscalate, hashToken, loadConfig, rolesOf, type Grants, type Oidc } from '../src/policy.ts';
-import { BadToken, checkJwt, claimValues, verifyJwt } from '../src/oidc.ts';
+import { BadToken, checkJwt, claimValues, loginFinish, loginStart, redeem, verifyJwt } from '../src/oidc.ts';
 import { sign, verify } from '../src/token.ts';
 import { due, matches, parseCron } from '../src/schedule.ts';
 import { lockInstance } from '../src/server.ts';
@@ -168,9 +168,13 @@ test('model requests cannot use provider-side network features', () => {
   assert.ok(check({ messages: [{ role: 'user', content: [img] }] }));
   assert.ok(check({ messages: [{ role: 'user', content: [{ type: 'tool_result', content: [img] }] }] }));
   assert.ok(check({ messages: [{ role: 'user', content: [{ type: 'document', source: {} }] }] }));
-  const oai = (url: string) => badModelRequest('openai-completions', '/chat/completions', 'm', { model: 'm', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url } }] }] });
+  const oai = (url: string, extra: object = {}) => badModelRequest('openai-completions', '/chat/completions', 'm', { model: 'm', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url } }] }], ...extra });
   assert.ok(oai('http://x'));
   assert.equal(oai('data:image/png;base64,AA'), null);
+  assert.equal(oai('data:image/png;base64,AA', { store: false }), null);
+  assert.equal(oai('data:image/png;base64,AA', { store: true }), 'OpenAI may not store the run');
+  assert.equal(upstreamUrl('https://api.openai.com/v1', 'model', '/responses', '?foo=bar'), 'https://api.openai.com/v1/responses');
+  assert.equal(upstreamUrl('https://api.github.com', 'service', '/repos/a/b/issues', '?state=open'), 'https://api.github.com/repos/a/b/issues?state=open');
   // Mistral's own API sends thinking as a list of parts, and images as a plain data URL.
   const mistral = (path: string, o: object = {}) => badModelRequest('mistral-conversations', path, 'm', { model: 'm', stream: true, max_tokens: 9, messages: [
     { role: 'assistant', content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'hm' }] }, { type: 'text', text: 'hi' }] },
@@ -193,6 +197,8 @@ test('model requests cannot use provider-side network features', () => {
   assert.equal(responses({}, '/chat/completions'), 'this model endpoint is not allowed');
   for (const [o, error] of [
     [{ store: true }, 'OpenAI may not store the run'],
+    [{ store: undefined }, 'OpenAI may not store the run'],
+    [{ store: null }, 'OpenAI may not store the run'],
     [{ previous_response_id: 'resp_1' }, 'field previous_response_id is not allowed'],
     [{ conversation: 'conv_1' }, 'field conversation is not allowed'],
     [{ background: true }, 'field background is not allowed'],
@@ -202,6 +208,7 @@ test('model requests cannot use provider-side network features', () => {
     [{ input: [{ type: 'item_reference', id: 'msg_1' }] }, 'input type item_reference is not allowed'],
     [{ input: [{ role: 'user', content: [{ type: 'input_file', file_url: 'https://x/a.pdf' }] }] }, 'content type input_file is not allowed'],
     [{ input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'https://x/a.png' }] }] }, 'images must be inline'],
+    [{ input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,AA', file_id: 'file_1' }] }] }, 'images must be inline'],
     [{ input: [{ type: 'function_call_output', call_id: 'c', output: [{ type: 'input_image', file_id: 'file_1' }] }] }, 'images must be inline'],
   ] as const) assert.equal(responses(o), error, JSON.stringify(o));
 });
@@ -300,6 +307,12 @@ test('config loading fails closed', () => {
   assert.throws(() => load(svc({ auth: { header: 'Authorization', prefix: 'a\nb', secretEnv: 'API_TOKEN' } })), /one line/);
   assert.throws(() => load(svc({ headers: { accept: 'a\r\nb' } })), /invalid headers/);
   assert.throws(() => load(svc({ baseUrl: 'file:///etc/passwd', plainHttp: true })), /invalid baseUrl/);
+  load({ telemetry: { url: 'https://otel.example/v1/traces' } });
+  load({ telemetry: { url: 'http://127.0.0.1:4318' } });
+  assert.throws(() => load({ telemetry: { url: 'http://otel.example/v1/traces' } }), /telemetry needs an https url/);
+  const authCfg = load({ principals: { alice: { tokenSha256: hashToken('secret-tok'), roles: [] } } });
+  assert.equal(authenticate(authCfg, 'secret-tok'), 'alice');
+  assert.equal(authenticate(authCfg, 'wrong-tok'), null);
 });
 
 test('a JWT is refused for every header and claim fault', () => {
@@ -518,6 +531,7 @@ test('a GitHub App token covers only the repos and permissions the rules reach',
   assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET'), r('/repos/acme/app/issues', 'POST'), r('/repos/acme/web/pulls', 'GET')]),
     { repositories: ['app', 'web'], permissions: { issues: 'write', pull_requests: 'read' } });
   assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET'), r('/repos/acme/app/hooks', 'GET')]), { repositories: ['app'] }, 'an unknown path keeps the installation permissions');
+  assert.deepEqual(githubScope([r('/repos/acme/app/toString', 'GET'), r('/repos/acme/app/constructor', 'GET')]), { repositories: ['app'] }, 'prototype properties do not match permissions');
   assert.deepEqual(githubScope([r('/repos/acme/app', 'GET')]), { repositories: ['app'] });
   assert.deepEqual(githubScope([r('/repos/acme/app/issues', 'GET'), r('/search/issues', 'GET')]), {}, 'a rule outside one repo keeps every repo');
 });
@@ -586,4 +600,72 @@ test('malformed container stdout cannot crash the server process', () => {
   assert.ok(badString instanceof Error);
   const badNull = feed([JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [null, 42, { type: 'text', text: 'safe' }] } }), JSON.stringify({ type: 'agent_settled' })]);
   assert.deepEqual(badNull, { answer: 'safe' });
+});
+
+test('doctor checkModel does not follow redirects or leak x-api-key', async () => {
+  let leaked = false;
+  const target = createServer((req, res) => { if (req.headers['x-api-key']) leaked = true; res.end('{}'); });
+  await new Promise<void>((ok) => target.listen(0, '127.0.0.1', ok));
+  const targetPort = (target.address() as AddressInfo).port;
+  const provider = createServer((_req, res) => {
+    res.writeHead(302, { location: `http://127.0.0.1:${targetPort}/steal` });
+    res.end();
+  });
+  await new Promise<void>((ok) => provider.listen(0, '127.0.0.1', ok));
+  try {
+    const at = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+    const check = await checkModel('c', { api: 'anthropic-messages', upstream: at, keyEnv: 'K' }, 'secret-key', 'big');
+    assert.equal(check.ok, false);
+    assert.match(check.fix!, /replied 302/);
+    assert.equal(leaked, false, 'x-api-key must not be sent to redirect target');
+  } finally { provider.close(); target.close(); }
+});
+
+test('openDb restricts the database file mode to owner read/write', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cta-db-')), file = join(dir, 'contagents.db');
+  const db = openDb(file);
+  try {
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  } finally { db.close(); }
+});
+
+test('OIDC loginFinish rejects callbacks without a matching binding cookie', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' };
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  let iss = '', lastNonce = '';
+  const idp = createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/.well-known/openid-configuration')
+      return res.end(JSON.stringify({ issuer: iss, jwks_uri: `${iss}/jwks`, authorization_endpoint: `${iss}/auth`, token_endpoint: `${iss}/token` }));
+    if (req.url === '/jwks') return res.end(JSON.stringify({ keys: [jwk] }));
+    if (req.url === '/token') {
+      const now = Math.floor(Date.now() / 1000);
+      const data = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64({ iss, aud: 'cli', sub: 'alice', nonce: lastNonce, exp: now + 300, iat: now })}`;
+      const id_token = `${data}.${signWith('sha256', Buffer.from(data), privateKey).toString('base64url')}`;
+      return res.end(JSON.stringify({ id_token }));
+    }
+    res.statusCode = 404; res.end('{}');
+  });
+  await new Promise<void>((ok) => idp.listen(0, '127.0.0.1', ok));
+  iss = `http://127.0.0.1:${(idp.address() as AddressInfo).port}`;
+  const oidc: Record<string, Oidc> = { kc: { issuer: iss, clientId: 'cli', roles: {} } };
+  const redirect = 'http://127.0.0.1:8787/v1/login/callback';
+  try {
+    const first = await loginStart('kc', oidc.kc, redirect);
+    const firstUrl = new URL(first.url);
+    lastNonce = firstUrl.searchParams.get('nonce')!;
+    await assert.rejects(() => loginFinish(oidc, firstUrl.searchParams.get('state')!, 'c1', redirect, ''), BadToken);
+
+    const second = await loginStart('kc', oidc.kc, redirect);
+    const secondUrl = new URL(second.url);
+    lastNonce = secondUrl.searchParams.get('nonce')!;
+    await assert.rejects(() => loginFinish(oidc, secondUrl.searchParams.get('state')!, 'c2', redirect, 'wrong-cookie'), BadToken);
+
+    const third = await loginStart('kc', oidc.kc, redirect);
+    const thirdUrl = new URL(third.url);
+    lastNonce = thirdUrl.searchParams.get('nonce')!;
+    const ticket = await loginFinish(oidc, thirdUrl.searchParams.get('state')!, 'c3', redirect, third.binding);
+    assert.ok(redeem(ticket)?.token);
+  } finally { idp.close(); }
 });

@@ -1,3 +1,4 @@
+import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 export type ImageRow = { fingerprint: string; packages: string; ref: string; hot: number; uses: number; last_used: number; built: number };
@@ -25,6 +26,7 @@ export function openDb(file: string) {
   if (!(db.prepare('PRAGMA table_info(images)').all() as { name: string }[]).some((c) => c.name === 'built')) db.exec('ALTER TABLE images ADD COLUMN built INTEGER NOT NULL DEFAULT 0');
   // The run each schedule last started, so the schedules page can link to it.
   if (!(db.prepare('PRAGMA table_info(schedules)').all() as { name: string }[]).some((c) => c.name === 'run_id')) db.exec('ALTER TABLE schedules ADD COLUMN run_id TEXT');
+  if (file !== ':memory:') for (const p of [file, `${file}-wal`, `${file}-shm`]) try { chmodSync(p, 0o600); } catch {}
   return db;
 }
 export type Db = ReturnType<typeof openDb>;

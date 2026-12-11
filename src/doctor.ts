@@ -94,7 +94,7 @@ export async function checkModel(name: string, p: Provider, key: string, model: 
   // The config names the address containers use, and this check runs on the host.
   const url = `${p.upstream.replace('//host.docker.internal', '//127.0.0.1').replace(/\/$/, '')}${p.api === 'anthropic-messages' || p.api === 'mistral-conversations' ? '/v1' : ''}/models/${encodeURIComponent(model)}`;
   const headers: Record<string, string> = claude ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : { authorization: `Bearer ${key}` };
-  const r = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  const r = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) }).catch(() => null);
   const what = `provider ${name} accepts ${p.keyEnv} and has model ${model}`;
   if (r?.ok) return { ok: true, what };
   if (r?.status === 401 || r?.status === 403) return { ok: false, what, fix: `The provider refused ${p.keyEnv}. Save a working key, with "contagents setup" or on the Models page.` };

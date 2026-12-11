@@ -686,13 +686,20 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     assert.equal((await run(undefined, jwt({ groups: ['analysts'], aud: 'someone-else' }))).code, 401);
 
     // The dashboard round trip: provider, callback, one-time ticket, token.
-    const hop = async (url: string) => (await fetch(url, { redirect: 'manual' })).headers.get('location')!;
-    const callback = await hop(await hop('http://127.0.0.1:18787/v1/login/kc'));
+    const hop = async (url: string, cookie = '') => fetch(url, { redirect: 'manual', ...(cookie && { headers: { cookie } }) });
+    const startRes = await hop('http://127.0.0.1:18787/v1/login/kc');
+    const loginCookie = startRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+    assert.ok(loginCookie.startsWith('cta_login='), 'login sets a binding cookie');
+    const callback = (await hop(startRes.headers.get('location')!)).headers.get('location')!;
     assert.match(callback, /^http:\/\/127\.0\.0\.1:18787\/v1\/login\/callback\?/, 'a local sign-in returns to the local address');
-    const publicStart = await new Promise<string>((ok) => request('http://127.0.0.1:18787/v1/login/kc', { headers: { host: 'contagents.test' } }, (r) => ok(r.headers.location!)).end());
-    assert.equal(new URL(publicStart).searchParams.get('redirect_uri'), 'https://contagents.test/v1/login/callback', 'a sign-in through the proxy returns to the public address');
-    const ticket = /#signin=(.+)$/.exec(await hop(callback))?.[1];
+    const publicStart = await new Promise<{ location: string; cookie: string }>((ok) =>
+      request('http://127.0.0.1:18787/v1/login/kc', { headers: { host: 'contagents.test' } }, (r) => ok({ location: r.headers.location!, cookie: String(r.headers['set-cookie']?.[0] ?? '') })).end());
+    assert.equal(new URL(publicStart.location).searchParams.get('redirect_uri'), 'https://contagents.test/v1/login/callback', 'a sign-in through the proxy returns to the public address');
+    assert.match(publicStart.cookie, /; Secure/, 'a sign-in through the proxy marks its cookie Secure');
+    const finishRes = await hop(callback, loginCookie);
+    const ticket = /#signin=(.+)$/.exec(finishRes.headers.get('location') ?? '')?.[1];
     assert.ok(ticket, 'the callback hands the page a ticket');
+    assert.match(finishRes.headers.get('set-cookie') ?? '', /Max-Age=0/, 'the callback clears the binding cookie');
     const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', body: JSON.stringify({ ticket }) });
     const { token, refresh, provider } = await (await redeem()).json() as { token: string; refresh: string; provider: string };
     assert.deepEqual([refresh, provider], ['r1', 'kc']);

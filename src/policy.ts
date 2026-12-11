@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -100,8 +100,8 @@ export function loadConfig(file: string): Config {
   must(NAME.test(c.instance), 'instance name is invalid');
   must(STORES.includes(c.secretStore), `secretStore must be one of ${STORES.join(', ')}`);
   must(c.telemetry === undefined || (isObject(c.telemetry) && keysAre(c.telemetry, ['url', 'headers', 'content']) && typeof c.telemetry.url === 'string'
-    && /^https?:$/.test(URL.parse(c.telemetry.url)?.protocol ?? '') && (c.telemetry.headers === undefined || (isObject(c.telemetry.headers) && Object.values(c.telemetry.headers).every((v) => typeof v === 'string')))
-    && (c.telemetry.content === undefined || typeof c.telemetry.content === 'boolean')), 'telemetry needs an http or https url, string headers and a true or false content flag');
+    && safeServiceUrl(c.telemetry.url) && (c.telemetry.headers === undefined || (isObject(c.telemetry.headers) && Object.values(c.telemetry.headers).every((v) => typeof v === 'string')))
+    && (c.telemetry.content === undefined || typeof c.telemetry.content === 'boolean')), 'telemetry needs an https url (or http on this machine), string headers and a true or false content flag');
   const pub = typeof c.publicUrl === 'string' ? URL.parse(c.publicUrl) : null;
   must(c.publicUrl === undefined || (pub?.protocol === 'https:' && pub.pathname === '/' && !pub.search && !pub.hash && !pub.username && !pub.password),
     'publicUrl needs an https address with no path, such as https://contagents.example.com');
@@ -237,8 +237,13 @@ export const known = (c: Config, who: Who) => (who.oidc ? rolesOf(c, who).length
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
 export function authenticate(c: Config, token: string): string | null {
-  const hash = hashToken(token);
-  return Object.entries(c.principals).find(([, p]) => p.tokenSha256 === hash)?.[0] ?? null;
+  const hash = Buffer.from(hashToken(token), 'hex');
+  let matched: string | null = null;
+  for (const [name, p] of Object.entries(c.principals)) {
+    const stored = Buffer.from(p.tokenSha256, 'hex');
+    if (stored.length === hash.length && timingSafeEqual(stored, hash)) matched ??= name;
+  }
+  return matched;
 }
 
 // A person sees and approves the runs of the agents they own.
