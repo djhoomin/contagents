@@ -25,7 +25,7 @@
       let config: any = {}, version = '';
 
       const showToken = (r: { name: string; token: string; mcp?: string }) => shown.replaceChildren(el('div', { class: 'token-once' },
-        el('h3', {}, `Token for ${r.name}`),
+        el('h3', {}, `${r.mcp ? 'Agent' : 'Person'} token for ${r.name}`),
         el('p', { class: 'hint' }, 'This token will not be shown again.'),
         el('pre', { class: 'mono' }, r.token),
         el('button', { type: 'button', onclick: () => copy(box, r.token) }, 'Copy token'),
@@ -64,8 +64,11 @@
       function editor(name?: string): HTMLElement {
         const p: Principal | undefined = name === undefined ? undefined : config.principals[name];
         const nameInput = el('input', { id: 'people-name', required: '', maxlength: '64', pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}', autocomplete: 'off' }) as HTMLInputElement;
-        const kind = el('select', { id: 'people-kind' }, el('option', { value: 'person' }, 'Person'), el('option', { value: 'agent' }, 'Agent')) as HTMLSelectElement;
-        kind.value = p?.owner !== undefined ? 'agent' : 'person';
+        const kind = el('select', { id: 'people-kind', required: '' },
+          name === undefined ? el('option', { value: '', disabled: '', selected: '' }, 'Choose person or agent') : null,
+          el('option', { value: 'person' }, 'Person'),
+          el('option', { value: 'agent' }, 'Agent')) as HTMLSelectElement;
+        kind.value = p ? (p.owner !== undefined ? 'agent' : 'person') : '';
         if (p?.admin) kind.disabled = true;
         const boxes = Object.keys(config.roles ?? {}).map((r) => {
           const c = el('input', { type: 'checkbox', value: r }) as HTMLInputElement;
@@ -85,7 +88,7 @@
           ownerRow.hidden = !agent;
           const why = agent ? ownerProblem(config, name ?? nameInput.value, roles(), owner.value.trim()) : null;
           problem.textContent = why ?? '';
-          submit.disabled = !!why;
+          submit.disabled = !kind.value || !!why;
         };
         for (const i of [kind, owner, ...boxes]) i.addEventListener(i === owner ? 'input' : 'change', check);
         nameInput.addEventListener('input', check);
@@ -94,12 +97,14 @@
         const f = el('form', { class: 'setup-form' },
           el('h3', {}, name === undefined ? 'Add' : `Edit ${name}`),
           name === undefined ? el('div', {}, el('label', { for: 'people-name' }, 'Name'), nameInput) : null,
-          el('div', {}, el('label', { for: 'people-kind' }, 'Kind'), kind),
+          el('div', {}, el('label', { for: 'people-kind' }, 'Kind'), kind,
+            el('p', { class: 'hint' }, "A person approves their own extra access, while an agent's owner approves it. Choose Agent for a token meant for Claude, Codex or another client.")),
           el('fieldset', {}, el('legend', {}, 'Roles'), boxes.length ? boxes.map((b) => el('label', { class: 'check' }, b, b.value)) : el('p', { class: 'hint' }, 'No roles.')),
           ownerRow, problem,
           el('div', {}, submit, name === undefined ? null : el('button', { type: 'button', class: 'secondary', onclick: () => { clearNotice(box); form.replaceChildren(editor()); } }, 'Cancel')));
         f.addEventListener('submit', async (e) => {
           e.preventDefault();
+          if (!kind.value) return;
           const o = kind.value === 'agent' ? owner.value.trim() : undefined;
           if (name === undefined) return act('/v1/admin/principals', 'POST', { name: nameInput.value, roles: roles(), ...(o !== undefined && { owner: o }) });
           const next = structuredClone(config);
