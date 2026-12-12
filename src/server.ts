@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { openDb, prune } from './db.ts';
-import { stored, type Emit, type Event } from './events.ts';
+import { keeper, type Emit, type Event } from './events.ts';
 import { Images, ROOT } from './images.ts';
 import { addReaders, parsePlan, plannerPrompt } from './planner.ts';
 import { ConfigError, Denied, NeedsAccess, isAdmin, additions, baseUrl, type Config, type Grants, type Mode, authenticate, checkTools, dataFlow, owned, authorize, authorizeEscalation, canEscalate, grantsFor, known, loadConfig, type Plan, type Who } from './policy.ts';
@@ -46,6 +46,8 @@ export function parseFiles(raw: unknown): { files: Upload[] } | { code: number; 
 }
 export type Start = (who: Who, query: string, signal: AbortSignal, emit: Emit, accepted: (id: string) => void, approved?: Approval, session?: string, files?: Upload[]) => Promise<{ code: number; body: Record<string, any> }>;
 const APPROVAL_MS = 15 * 60_000, PLAN_CACHE_MS = 86_400_000;
+// A config error names the file and can quote the config, so a caller only learns where to look.
+const CONFIG_BROKEN = 'the server config has an error, so run "contagents doctor" on the server';
 const PAGES: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.ts', 'text/javascript'], '/style.css': ['style.css', 'text/css'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/fonts/unbounded-500.woff2': ['fonts/unbounded-500.woff2', 'font/woff2'], '/fonts/martian-mono.woff2': ['fonts/martian-mono.woff2', 'font/woff2'] };
 const PAGE_HEADERS = { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -157,11 +159,9 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
     let seq = 0;
-    // Only tool events repeat without bound, so only they are capped, and the usage summed from model_call events stays whole.
-    let toolEvents = 0;
+    const keep = keeper();
     const emit: Emit = (e) => {
-      const tool = e.type === 'tool_started' || e.type === 'tool_done';
-      if (stored(e) && (!tool || ++toolEvents <= 1000)) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
+      if (keep(e)) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
       stream(e);
     };
     let retry: { first: Plan; missing: string } | undefined, cacheKey = '', cached = false;
@@ -270,7 +270,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
       if (e instanceof NeedsAccess) return await finish(409, 'needs_access', { error: e.message, plan: audit.plan, ...(retry && { missing: retry.missing }) });
       if (e instanceof Denied) return await finish(403, 'denied', { error: e.message });
       console.error(`run ${id}:`, e);
-      return await finish(500, 'failed', { error: (e as Error).message });
+      return await finish(500, 'failed', { error: e instanceof ConfigError ? CONFIG_BROKEN : (e as Error).message });
     }
   }
 
@@ -341,8 +341,13 @@ export async function startServer(configFile: string, log: (line: string) => voi
         const [state, code] = [url.searchParams.get('state') ?? '', url.searchParams.get('code') ?? ''];
         const binding = readCookie('cta_login');
         let to = '/#signin-failed';
-        if (state && code) try { to = `/#signin=${await loginFinish(loadConfig(configFile).oidc, state, code, redirect, binding)}`; } catch (e) { if (!(e instanceof BadToken)) throw e; console.error(`sign-in refused: ${e.message}`); }
-        res.writeHead(302, { location: to, 'set-cookie': `cta_login=; ${loginCookieAttrs}; Max-Age=0`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+        const cookies = [`cta_login=; ${loginCookieAttrs}; Max-Age=0`];
+        if (state && code) try {
+          to = `/#signin=${await loginFinish(loadConfig(configFile).oidc, state, code, redirect, binding)}`;
+          // The page trades the ticket for the token within a minute, and this cookie shows it is the browser that signed in.
+          cookies.push(`cta_ticket=${binding}; HttpOnly; SameSite=Lax; Path=/v1/login/redeem${!local ? '; Secure' : ''}; Max-Age=60`);
+        } catch (e) { if (!(e instanceof BadToken)) throw e; console.error(`sign-in refused: ${e.message}`); }
+        res.writeHead(302, { location: to, 'set-cookie': cookies, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
         return res.end();
       }
       if (req.method === 'POST' && (url.pathname === '/v1/login/redeem' || url.pathname === '/v1/login/refresh')) {
@@ -350,7 +355,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
         for await (const c of req) if ((text += c).length > 8192) return send(413, { error: 'body is over 8 KB' });
         try { body = JSON.parse(text); } catch { /* handled below */ }
         if (url.pathname === '/v1/login/redeem') {
-          const signedIn = typeof body?.ticket === 'string' ? redeem(body.ticket) : null;
+          const signedIn = typeof body?.ticket === 'string' ? redeem(body.ticket, readCookie('cta_ticket')) : null;
           return signedIn ? send(200, signedIn) : send(404, { error: 'the sign-in ticket is unknown or expired' });
         }
         // The page cannot reach the provider under its content security policy, so the server refreshes for it. The refresh token is the credential.
@@ -463,7 +468,7 @@ export async function startServer(configFile: string, log: (line: string) => voi
     } catch (e) {
       // The message names the file and line for the server log, but it can quote the config, so the caller only learns where to look.
       console.error(e instanceof ConfigError ? e.message : e);
-      if (res.headersSent) res.destroy(); else send(500, { error: e instanceof ConfigError ? 'the server config has an error, so run "contagents doctor" on the server' : 'internal error' });
+      if (res.headersSent) res.destroy(); else send(500, { error: e instanceof ConfigError ? CONFIG_BROKEN : 'internal error' });
     }
   }
 

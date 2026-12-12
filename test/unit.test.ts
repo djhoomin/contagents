@@ -10,7 +10,7 @@ import { allowedService, badModelRequest, githubScope, pem, upstreamUrl } from '
 import { checkModel } from '../src/doctor.ts';
 import { dockerfile, fingerprint } from '../src/images.ts';
 import { openDb, prune } from '../src/db.ts';
-import { fromPi } from '../src/events.ts';
+import { fromPi, keeper, type Event } from '../src/events.ts';
 import { plist, unit } from '../src/service.ts';
 import { forContainer } from '../src/setup.ts';
 import { clean, describe } from '../src/ui.ts';
@@ -348,6 +348,7 @@ test('a JWT is refused for every header and claim fault', () => {
     ['no subject', make({ alg: 'RS256', kid: 'r' }, { ...claims, sub: undefined })],
     ['tampered payload', `${h}.${b64({ ...claims, sub: 'mallory' })}.${good.split('.')[2]}`],
     ['oversized', `${h}.${'A'.repeat(9000)}.x`],
+    ['a header that is null', `${Buffer.from('null').toString('base64url')}.${p}.x`],
   ];
   for (const [what, jwt] of faults) assert.throws(() => checkJwt(jwt, o, keys, now), BadToken, what);
   assert.throws(() => checkJwt(make({ alg: 'EdDSA', kid: 'd' }, claims, ed.privateKey, null), { ...o, algorithms: undefined }, keys, now), BadToken, 'EdDSA is off by default');
@@ -374,6 +375,15 @@ test('pi records become bounded events', () => {
     { type: 'model_call', phase: 'planner', model: 'm', input: 5, output: 0, cost: 0, ms: 0 });
   assert.equal(fromPi({ type: 'tool_execution_start', toolName: 'x' }, 'planner'), null);
   assert.equal(fromPi({ type: 'message_update' }, 'agent'), null);
+});
+
+test('a container cannot fill the history with events', () => {
+  const keep = keeper(), kept = (e: Event, times: number) => Array.from({ length: times }, () => keep(e)).filter(Boolean).length;
+  assert.equal(kept({ type: 'tool_started', tool: 'bash', args: '' }, 5000), 1000);
+  assert.equal(kept({ type: 'model_call', phase: 'agent', model: 'm', input: 1, output: 1, cost: 0, ms: 0 }, 5000), 2000, 'tool events do not use up the model calls');
+  assert.equal(kept({ type: 'model_retry', reason: 'x' }, 10), 0);
+  assert.equal(kept({ type: 'planning' }, 10), 10, 'the server\'s own events are kept');
+  assert.equal(kept({ type: 'text', delta: 'x' }, 10), 0);
 });
 
 test('local model URLs are rewritten for containers', () => {
@@ -666,6 +676,14 @@ test('OIDC loginFinish rejects callbacks without a matching binding cookie', asy
     const thirdUrl = new URL(third.url);
     lastNonce = thirdUrl.searchParams.get('nonce')!;
     const ticket = await loginFinish(oidc, thirdUrl.searchParams.get('state')!, 'c3', redirect, third.binding);
-    assert.ok(redeem(ticket)?.token);
+    assert.ok(redeem(ticket, third.binding)?.token);
+
+    // A ticket opened in another browser, which lacks the sign-in cookie, signs nobody in and is used up.
+    const fourth = await loginStart('kc', oidc.kc, redirect);
+    const fourthUrl = new URL(fourth.url);
+    lastNonce = fourthUrl.searchParams.get('nonce')!;
+    const sent = await loginFinish(oidc, fourthUrl.searchParams.get('state')!, 'c4', redirect, fourth.binding);
+    assert.equal(redeem(sent, ''), null);
+    assert.equal(redeem(sent, fourth.binding), null);
   } finally { idp.close(); }
 });

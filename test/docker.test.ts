@@ -700,7 +700,9 @@ test('an OIDC token authenticates, maps groups, follows the config and signs in 
     const ticket = /#signin=(.+)$/.exec(finishRes.headers.get('location') ?? '')?.[1];
     assert.ok(ticket, 'the callback hands the page a ticket');
     assert.match(finishRes.headers.get('set-cookie') ?? '', /Max-Age=0/, 'the callback clears the binding cookie');
-    const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', body: JSON.stringify({ ticket }) });
+    const ticketCookie = finishRes.headers.getSetCookie().find((c) => c.startsWith('cta_ticket='))?.split(';')[0] ?? '';
+    assert.ok(ticketCookie, 'the callback ties the ticket to this browser');
+    const redeem = () => fetch('http://127.0.0.1:18787/v1/login/redeem', { method: 'POST', headers: { cookie: ticketCookie }, body: JSON.stringify({ ticket }) });
     const { token, refresh, provider } = await (await redeem()).json() as { token: string; refresh: string; provider: string };
     assert.deepEqual([refresh, provider], ['r1', 'kc']);
     assert.equal((await redeem()).status, 404, 'a ticket works once');
