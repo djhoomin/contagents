@@ -14,7 +14,12 @@ const SKEW = 60, HOUR = 3_600_000, MINUTE = 60_000;
 
 export class BadToken extends Error {}
 const bad = (why: string): never => { throw new BadToken(why); };
-const part = (s: string) => { try { return JSON.parse(Buffer.from(s, 'base64url').toString()); } catch { return bad('a part of the token is not JSON'); } };
+// A part such as null would pass as JSON and then fail on its first field, which the caller would see as a server error.
+const part = (s: string) => {
+  let v: unknown;
+  try { v = JSON.parse(Buffer.from(s, 'base64url').toString()); } catch { /* refused below */ }
+  return v !== null && typeof v === 'object' ? v as Record<string, any> : bad('a part of the token is not a JSON object');
+};
 
 // The issuer a JWT claims, read without trusting it, to pick which configured provider checks it.
 export function claimedIssuer(jwt: string): string | null {
@@ -108,7 +113,8 @@ export async function verifyJwt(oidc: Record<string, Oidc>, jwt: string, resourc
 // Browser sign-in for the dashboard, with the authorization code flow and PKCE. The token never appears in a URL: the callback gives the page
 // a one-time ticket, which it trades for the token.
 const pending = new Map<string, { name: string; verifier: string; nonce: string; binding: string; at: number }>();
-const tickets = new Map<string, { token: string; refresh?: string; provider: string; at: number }>();
+const tickets = new Map<string, { token: string; refresh?: string; provider: string; binding: string; at: number }>();
+const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 const fresh = (m: Map<string, { at: number }>, ms: number) => { for (const [k, v] of m) if (Date.now() - v.at > ms) m.delete(k); };
 
 export async function loginStart(name: string, o: Oidc, redirect: string): Promise<{ url: string; binding: string }> {
@@ -127,8 +133,7 @@ export async function loginFinish(oidc: Record<string, Oidc>, state: string, cod
   const p = pending.get(state);
   pending.delete(state);
   if (!p || Date.now() - p.at > 10 * MINUTE || !Object.hasOwn(oidc, p.name)) bad('the sign-in expired or was not started here');
-  const expected = Buffer.from(p!.binding), got = Buffer.from(binding);
-  if (expected.length !== got.length || !timingSafeEqual(expected, got)) bad('the sign-in cookie does not match');
+  if (!same(p!.binding, binding)) bad('the sign-in cookie does not match');
   const o = oidc[p!.name], meta = await discover(o.issuer);
   const t = await fetchJson(meta.token_endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: o.clientId, code_verifier: p!.verifier }) });
@@ -137,14 +142,16 @@ export async function loginFinish(oidc: Record<string, Oidc>, state: string, cod
   await verifyJwt(oidc, token);
   fresh(tickets, MINUTE);
   const ticket = randomBytes(24).toString('base64url');
-  tickets.set(ticket, { token, refresh: typeof t.refresh_token === 'string' ? t.refresh_token : undefined, provider: p!.name, at: Date.now() });
+  tickets.set(ticket, { token, refresh: typeof t.refresh_token === 'string' ? t.refresh_token : undefined, provider: p!.name, binding, at: Date.now() });
   return ticket;
 }
 
-export function redeem(ticket: string): { token: string; refresh?: string; provider: string } | null {
+// A ticket travels in a link, so it only works in the browser that signed in, which holds the sign-in cookie. Otherwise someone could
+// send a teammate their own ticket, and the teammate's questions would land in the sender's history.
+export function redeem(ticket: string, binding: string): { token: string; refresh?: string; provider: string } | null {
   const t = tickets.get(ticket);
   tickets.delete(ticket);
-  return t && Date.now() - t.at <= MINUTE ? { token: t.token, refresh: t.refresh, provider: t.provider } : null;
+  return t && Date.now() - t.at <= MINUTE && same(t.binding, binding) ? { token: t.token, refresh: t.refresh, provider: t.provider } : null;
 }
 
 const pick = (t: any, kind: 'id' | 'access'): string => {

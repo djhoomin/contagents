@@ -13,6 +13,14 @@ export type Emit = (e: Event) => void;
 // Text chunks are streamed to the caller and not stored, because the answer is.
 export const stored = (e: Event) => e.type !== 'text' && e.type !== 'thinking';
 
+// A process in a container can write any record to the container's output, so the stored events a run can cause are capped.
+// Tool events have their own cap, so a long run's tool calls cannot push out the model_call events that its usage is summed from.
+// The events the server makes itself are few, so they are always kept.
+export function keeper(): (e: Event) => boolean {
+  let tools = 0, calls = 0;
+  return (e) => stored(e) && (e.type === 'tool_started' || e.type === 'tool_done' ? ++tools <= 1000 : e.type === 'model_call' || e.type === 'model_retry' ? ++calls <= 2000 : true);
+}
+
 // Turns one pi RPC record into an event. The record comes from an untrusted container, so every field is checked.
 export function fromPi(r: any, phase: 'planner' | 'agent'): Event | null {
   const str = (v: unknown, max = 500) => (typeof v === 'string' ? v : v === undefined ? '' : JSON.stringify(v) ?? '').slice(0, max);
