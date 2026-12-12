@@ -157,9 +157,11 @@ export async function startServer(configFile: string, log: (line: string) => voi
     const began = Date.now();
     const audit: { plan?: Plan; image?: string; cache?: string } = {};
     let seq = 0;
-    const MAX_STORED_EVENTS = 1000;
+    // Only tool events repeat without bound, so only they are capped, and the usage summed from model_call events stays whole.
+    let toolEvents = 0;
     const emit: Emit = (e) => {
-      if (stored(e) && (seq < MAX_STORED_EVENTS || e.type === 'broker')) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
+      const tool = e.type === 'tool_started' || e.type === 'tool_done';
+      if (stored(e) && (!tool || ++toolEvents <= 1000)) db.prepare('INSERT INTO events VALUES (?, ?, ?, ?)').run(id, seq++, Date.now(), JSON.stringify(e));
       stream(e);
     };
     let retry: { first: Plan; missing: string } | undefined, cacheKey = '', cached = false;
