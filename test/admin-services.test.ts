@@ -100,3 +100,14 @@ test('a secret is written next to the config and never sent back, logged or reco
   for (const [where, text] of [['a reply', JSON.stringify(replies)], ['a log line', logged.join('\n')], ['the change record', audit]])
     assert.ok(!text.includes(value), `the secret is not in ${where}`);
 });
+
+test('a service the file allows plain http can be removed on the page but not moved', async () => {
+  const { call, file } = setup({ services: { lan: { description: 'L', baseUrl: 'http://192.168.1.20:9000', plainHttp: true } } });
+  const v = async () => (await call('GET', '/v1/admin/config')).body.version;
+  const moved = structuredClone(file());
+  moved.services.lan.baseUrl = 'http://192.168.1.21:9000';
+  assert.equal((await call('PUT', '/v1/admin/config', { config: moved, version: await v() })).code, 400, 'a plain http service keeps its address');
+  const removed = await call('DELETE', '/v1/admin/services/lan', { version: await v() });
+  assert.equal(removed.code, 200, JSON.stringify(removed.body));
+  assert.deepEqual(file().services, {});
+});
